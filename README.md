@@ -34,9 +34,10 @@ High-performance runtime policy guards, persistent Python & Node evaluation daem
 ### 2. PTC Native Composite Batch Tooling (`compositeTools`)
 
 - **`find_and_read`**:
-  Searches 1–5 regex patterns without changing regex whitespace, merges and splits adjacent matches, and dispatches budget-aware batches of native `read` calls in one round-trip. The host scheduler runs concurrency-safe subcalls in parallel, isolates exclusive tools, and commits results in input order. The complete returned text, including headers, errors, indexes, and omission notices, fits `maxTotalBytes` (24KB by default). Matched rows take priority; undisplayed locations become bounded indexes with explicit omission counts. Upstream truncation, failed patterns, totals, and recovery locators that fit are reported.
+  Searches 1–5 regex patterns without changing regex whitespace, merges and splits adjacent matches, and dispatches budget-aware batches of native `read` calls in one round-trip. The host scheduler runs concurrency-safe subcalls in parallel, isolates exclusive tools, and commits results in input order. The complete returned text, including headers, errors, indexes, and omission notices, fits `maxTotalBytes` (12 KiB by default). Matched rows take priority; undisplayed locations become bounded indexes with explicit omission counts. Upstream truncation, failed patterns, totals, and recovery locators that fit are reported.
   - `maxWindowLines: 120`: maximum requested lines per slice, preventing dense chained matches from becoming whole-file reads.
-  - `maxReadLines: 600`: maximum total requested lines across all files and windows in one call.
+  - Defaults to 2 context lines on either side and up to 6 read windows. `maxReadLines: 180` caps total requested lines across all files and windows, including explicit context requests.
+  - Omit `contextLines` for compact output. `maxDefaultContextBytes: 2048` caps the UTF-8 bytes of surrounding rows across all windows, favoring rows nearest to visible matches. Set `contextLines: 0` for matches only, or explicitly request context for a narrow query to use the remaining overall output budget.
   - `readConcurrency: 3`: maximum simultaneous reads per batch; remaining output space is checked before the next batch. Matches hidden by native read truncation remain in the recovery index.
   - Windows prioritize uncovered regex patterns, then diminishing returns for repeated patterns, line cost, and file diversity. Canonical paths and line numbers break ties deterministically. `maxFiles` bounds selected files without excluding valuable windows in other files before ranking.
   - These bounds cover requested lines and returned bytes, not a fixed number of filesystem bytes or tokens.
@@ -70,7 +71,7 @@ High-performance runtime policy guards, persistent Python & Node evaluation daem
 ### 4. Lightweight Convergence & Objective A/B Telemetry
 
 - **Signal-Driven Soft Convergence (`convergence`)**:
-  Defaults to `mode: "adaptive"`, injecting compact append-only `notice` directives only on efficiency degradation instead of blind step intervals: detects consecutive single-tool serial reads (`serialReadThreshold: 4`) to suggest parallel batching / `find_and_read`, detects long-tail exploration without edits or verification (`longTailStepThreshold: 12`, `stallStepsThreshold: 6`) with objective step anchors, stretches cooldowns/thresholds 2× for healthy high-parallel batches, enforces `cooldownSteps` (default `6`, preventing post-error bursts), suppresses reminders after top-level tool errors, and filters guidance to admitted tools. Set `mode: "periodic"` to opt into fixed `stepInterval` reminders.
+  Defaults to `mode: "adaptive"`, injecting compact append-only `notice` directives only on efficiency degradation instead of blind step intervals: detects consecutive single-tool serial reads (`serialReadThreshold: 4`) to suggest parallel `read` for known ranges, `grep` for broad or location-only searches, and `find_and_read` with context for narrow searches that need surrounding code, detects long-tail exploration without edits or verification (`longTailStepThreshold: 12`, `stallStepsThreshold: 6`) with objective step anchors, stretches cooldowns/thresholds 2× for healthy high-parallel batches, enforces `cooldownSteps` (default `6`, preventing post-error bursts), suppresses reminders after top-level tool errors, and filters guidance to admitted tools. Set `mode: "periodic"` to opt into fixed `stepInterval` reminders.
 - **Objective A/B Telemetry (`telemetry`)**:
   Collects model requests, tool calls, tool calls per batch (`parallelismRatio`), TTFT, token usage, and adapter message-prefix changes (`prefixChanges`). `getSummary(session, turn)` reads the latest tracked turn without changing it; older or unknown turns return an empty summary. For cache totals and reporting coverage, see [HTTP cache diagnostics](cache-diagnostics.md).
 
@@ -156,13 +157,13 @@ You are a master autonomous software engineer powered by DeepSeek Harness.
 
 - Workflow:
   - Complexity: Execute simple tasks directly. For broader changes, define scope and acceptance criteria first. Write a plan file ONLY when explicitly requested.
-  - Scheduling: For searches across multiple source files that need matching code and surrounding context, use `find_and_read`. For known files, batch independent `read` calls in parallel. Keep dependent inspections and retries sequential.
+  - Scheduling: For known ranges, batch independent `read` calls. For broad searches or locations only, use `grep`. Use `find_and_read` when the query is narrow and surrounding code is needed for the next decision. Keep dependent inspections and retries sequential.
   - Diagnosis: Inspect contiguous context in one pass; cite locators and minimal raw excerpts only as evidence.
 - Search & navigation:
   - Scope & environment: verify via `git rev-parse --is-inside-work-tree` when workspace boundary is ambiguous (do not probe `.git`). Probe binary availability via `which`/`command -v` ONLY when execution fails.
   - Workspace: use the session working directory; do not modify the DSH installation directory unless explicitly requested.
   - Code intelligence: Prioritize `lsp` CLI (`def`/`ref`/`hover`/`symbols`) and `ast-grep` (`-p`, `-k`, `outline`). `ast-grep run` exits with `1` on no matches. When `ast-grep scan` completes, it exits with `1` if any `severity: error` rules match and `0` otherwise.
-  - Files: use native `glob` to locate files (including hidden/ignored files), `grep` to search contents, and `read` for focused excerpts (`offset`/`limit`). Narrow searches when results are capped; use `bash` for Git status, history, and diffs.
+  - Files & text: Use native `glob` for paths, `grep` for contents, and `read` with line selectors. Use `gitignore: false` when ignored paths are in scope. Narrow capped searches. Use `git` via `bash` for status, history, and diffs.
 - Modification & execution:
   - File ops: MUST use `edit_batch` for 2+ edits (whether in one file or across multiple files); use `edit` for a single edit, and `write` for new files or ad-hoc Node/Python scripts.
   - Staged refactor: Preview with `lsp rename` or `ast-grep run -p 'PATTERN' -r 'REWRITE' PATHS`. Review the proposed edits and affected files, then rerun the same command with `--apply` or `-U`, respectively.

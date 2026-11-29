@@ -6,17 +6,22 @@ export interface CompositeToolsOptions {
   findAndRead?: boolean;
   editBatch?: boolean;
   maxPatterns?: number;
+  /** Context lines on either side when contextLines is omitted. Default: 2. */
   defaultContextLines?: number;
   maxFiles?: number;
+  /** Default number of read windows when the caller omits maxWindows. Default: 6. */
   maxWindows?: number;
   /** Maximum lines requested in one merged read window. Default: 120. */
   maxWindowLines?: number;
-  /** Maximum total lines requested per find_and_read call. Default: 600. */
+  /** Maximum total lines requested per find_and_read call. Default: 180. */
   maxReadLines?: number;
+  /** Maximum UTF-8 bytes of surrounding rows when contextLines is omitted. Default: 2048. */
+  maxDefaultContextBytes?: number;
   /** Maximum simultaneous reads in each budget-aware batch. Default: 3. */
   readConcurrency?: number;
   maxBatchEdits?: number;
   maxLineChars?: number;
+  /** Maximum UTF-8 bytes of the complete find_and_read result. Default: 12288. */
   maxTotalBytes?: number;
   /** Maximum file bytes inspected during edit_batch preflight. Default: 2097152. */
   maxPreflightBytes?: number;

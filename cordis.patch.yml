@@ -30,9 +30,9 @@
           findAndRead: true
           editBatch: true
           maxPatterns: 5
-          defaultContextLines: 5
+          defaultContextLines: 2
           maxFiles: 5
-          maxWindows: 10
+          maxWindows: 6
           maxBatchEdits: 10
         # Local workers inherit host privileges; disable for untrusted or sandbox-only profiles.
         persistentEval:

@@ -70,7 +70,9 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
     assert.equal(host.errors.length, 0);
 
     const prompt = firstRequestText(host.requests);
-    assert.match(prompt, /use find_and_read/);
+    assert.match(prompt, /Batch independent read calls for known ranges\./);
+    assert.match(prompt, /Use grep for broad searches or when you only need locations\./);
+    assert.match(prompt, /Use find_and_read with context for narrow searches that need surrounding code\./);
     assert.match(prompt, /edit_batch/);
     assert.doesNotMatch(prompt, /npm publish/);
 
@@ -78,7 +80,11 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
     assert.equal(reminders.length, 2);
     assert.deepEqual(findReminderTriggerSteps(host.requests), [4, 7]);
     assert.equal(reminders[0].data.source.signal, 'serial-exploration');
-    assert.match(reminders[0].data.content[0].text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent reads in parallel or use find_and_read;/);
+    const text = reminders[0].data.content[0].text;
+    assert.match(text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent read calls for known ranges\./);
+    assert.match(text, /Use grep for broad searches or when you only need locations\./);
+    assert.match(text, /Use find_and_read with context for narrow searches that need surrounding code\./);
+    assert.match(text, /Conclude only if criteria and verification are met\./);
     assert.match(reminders[1].data.content[0].text, /^\[Step 7: 6 consecutive single-tool reads\]/);
 
     const summary = host.ctx.get('convergenceGuidance').getSummary(host.agent.session);
@@ -128,9 +134,51 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
     const reminders = findConvergenceEvents(hostNoComposite.events);
     assert.equal(reminders.length, 1);
     assert.doesNotMatch(reminders[0].data.content[0].text, /find_and_read/);
-    assert.match(reminders[0].data.content[0].text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent read\/search calls in parallel;/);
+    assert.match(reminders[0].data.content[0].text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent read calls for known ranges\./);
+    assert.match(reminders[0].data.content[0].text, /Use grep for broad searches or when you only need locations\./);
   } finally {
     await hostNoComposite.dispose();
+  }
+});
+
+test('convergence guidance requires both native tools before recommending composite context', () => {
+  const readOnly = buildGuidance({ hasGrep: false, hasFindAndRead: true });
+  assert.match(readOnly, /Batch independent read calls for known ranges/);
+  assert.doesNotMatch(readOnly, /Use grep|find_and_read/);
+  const grepOnly = buildGuidance({ hasRead: false, hasFindAndRead: true });
+  assert.match(grepOnly, /Use grep for broad searches/);
+  assert.doesNotMatch(grepOnly, /find_and_read|independent read calls/);
+});
+
+test('convergence system guidance follows step-level admission and composite dependencies', async () => {
+  const host = await createTestRuntime({
+    files: { 'a.txt': 'needle' },
+    optimizerConfig: { customPrompt: { enabled: false } },
+    script: [
+      [call('g1', 'grep', { pattern: 'needle' })],
+      [{ type: 'text', text: 'Done.' }]
+    ]
+  });
+  try {
+    for (const name of ['read', 'edit']) {
+      const tool = host.ctx.tools.get(name, host.agent);
+      assert.ok(tool);
+      host.agent.ctx.tools.register(tool, {
+        when: () => host.calls.some(call => call.name === 'grep')
+      });
+    }
+
+    await host.run('Locate needle.');
+    assert.equal(host.errors.length, 0);
+    assert.equal(host.requests.length, 2);
+    const [initial, admitted] = host.requests.map(request => firstRequestText([request]));
+    assert.match(initial, /Use grep for broad searches/);
+    assert.doesNotMatch(initial, /Batch independent read calls|Use find_and_read with context|or edit_batch for/);
+    assert.match(admitted, /Batch independent read calls/);
+    assert.match(admitted, /Use find_and_read with context/);
+    assert.match(admitted, /or edit_batch for/);
+  } finally {
+    await host.dispose();
   }
 });
 

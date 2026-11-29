@@ -126,14 +126,16 @@ export function collectReadSlice(task, cleanText, maxLineChars, error) {
     return { number, hit, text: `${hit ? '>' : ' '} ${text}` };
   });
   const header = sliceHeader(task);
-  return { header, rows, file: task.file, full: `${header}\n${rows.map(row => row.text).join('\n')}` };
+  const contextBytes = rows.reduce((sum, row) => sum + (row.hit ? 0 : byteLength(row.text) + 1), 0);
+  return { header, rows, contextBytes, file: task.file, full: `${header}\n${rows.map(row => row.text).join('\n')}` };
 }
 
 /** Spend bytes on evidence across all slices before adding surrounding context. */
-export function appendReadSlices(output, slices) {
+export function appendReadSlices(output, slices, maxContextBytes = Infinity) {
   if (slices.length === 0) return;
   const fullBytes = slices.reduce((sum, slice) => sum + byteLength(slice.full ?? slice.error) + 2, -2);
-  if (fullBytes <= output.remaining()) {
+  const fullContextBytes = slices.reduce((sum, slice) => sum + (slice.contextBytes ?? 0), 0);
+  if (fullBytes <= output.remaining() && fullContextBytes <= maxContextBytes) {
     for (const slice of slices) {
       output.append(slice.full ?? slice.error);
       for (const row of slice.rows ?? []) if (row.hit) slice.file.shown.add(row.number);
@@ -141,9 +143,12 @@ export function appendReadSlices(output, slices) {
     return;
   }
 
-  output.reduced = true;
+  if (fullBytes > output.remaining()) output.reduced = true;
   let available = output.remaining() + 2; // charge each rendered section its separator
   const sections = slices.filter(slice => slice.rows).map(slice => ({ ...slice, selected: new Map(), bytes: 0 }));
+  // Include the omission markers reserved by select() in the evidence budget.
+  const evidenceBytes = fullBytes - fullContextBytes + sections.length * (byteLength(CONTEXT_OMITTED) + 1);
+  const errorCap = evidenceBytes <= output.remaining() ? Infinity : 512;
   const hits = sections.flatMap(section => section.rows.filter(row => row.hit).map(row => ({ section, row })));
   const covered = new Set();
   function select({ section, row }, cap) {
@@ -184,7 +189,7 @@ export function appendReadSlices(output, slices) {
   const errors = new Map();
   for (const slice of slices) {
     if (slice.error === undefined) continue;
-    const text = clipUtf8(slice.error, Math.min(available - 2, 512));
+    const text = clipUtf8(slice.error, Math.min(available - 2, errorCap));
     if (!text.includes('[READ ERROR]')) continue;
     errors.set(slice, text);
     available -= byteLength(text) + 2;
@@ -192,6 +197,39 @@ export function appendReadSlices(output, slices) {
   for (const hit of hits) select(hit, EVIDENCE_ROW_BYTES);
   for (const hit of hits) {
     if (hit.section.selected.has(hit.row)) select(hit, Infinity);
+  }
+
+  // Allocate optional rows across all slices by distance to visible evidence.
+  let contextBytes = Math.min(maxContextBytes, available);
+  if (contextBytes > 0) {
+    const neighbors = [];
+    for (const section of sections) {
+      if (section.selected.size === 0) continue;
+      const rows = section.rows.filter(row => Number.isFinite(row.number));
+      const distances = [];
+      let nearest = -Infinity;
+      for (const [index, row] of rows.entries()) {
+        if (section.selected.has(row)) nearest = row.number;
+        distances[index] = row.number - nearest;
+      }
+      nearest = Infinity;
+      for (let index = rows.length - 1; index >= 0; index--) {
+        const row = rows[index];
+        if (section.selected.has(row)) nearest = row.number;
+        distances[index] = Math.min(distances[index], nearest - row.number);
+      }
+      for (const [index, row] of rows.entries()) {
+        if (!row.hit) neighbors.push({ section, row, distance: distances[index] });
+      }
+    }
+    // Stable sort preserves window and line order for equally close rows.
+    neighbors.sort((a, b) => a.distance - b.distance);
+    for (const { section, row } of neighbors) {
+      const cost = byteLength(row.text) + 1;
+      if (cost > contextBytes) continue;
+      section.selected.set(row, row.text);
+      contextBytes -= cost;
+    }
   }
 
   let sectionIndex = 0;
@@ -202,29 +240,10 @@ export function appendReadSlices(output, slices) {
     }
     const section = sections[sectionIndex++];
     if (section.selected.size === 0) continue;
-    const fullCost = byteLength(section.full) + 2 - section.bytes;
-    if (fullCost <= available && output.append(section.full)) {
-      available -= fullCost;
-      for (const row of section.rows) if (row.hit) section.file.shown.add(row.number);
-      continue;
-    }
-    // Keep nearby context when a full slice cannot fit without displacing evidence.
-    const neighbors = new Set();
-    for (const [index, row] of section.rows.entries()) {
-      if (!section.selected.has(row)) continue;
-      for (const neighbor of [section.rows[index - 1], section.rows[index + 1]]) {
-        if (neighbor && !neighbor.hit && Number.isFinite(neighbor.number)) neighbors.add(neighbor);
-      }
-    }
-    for (const row of neighbors) {
-      const cost = byteLength(row.text) + 1;
-      if (cost > available) continue;
-      section.selected.set(row, row.text);
-      available -= cost;
-    }
     const rows = section.rows.filter(row => section.selected.has(row));
-    const compact = [section.header, ...rows.map(row => section.selected.get(row)), CONTEXT_OMITTED].join('\n');
-    if (output.append(compact)) {
+    const rendered = [section.header, ...rows.map(row => section.selected.get(row))];
+    if (section.rows.some(row => section.selected.get(row) !== row.text)) rendered.push(CONTEXT_OMITTED);
+    if (output.append(rendered.join('\n'))) {
       for (const row of rows) if (row.hit) section.file.shown.add(row.number);
     }
   }

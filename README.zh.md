@@ -34,9 +34,10 @@
 ### 2. PTC 原生复合批处理工具 (`compositeTools`)
 
 - **`find_and_read`**：
-  单次执行 1~5 条正则 `grep`，保留正则原始空白语义，自动合并并拆分邻近命中区间，经原生管线分批 `read`，一跳替代 `grep → 等待 → read`。宿主调度器并发执行允许并发的子调用，独占工具单独执行，结果按输入顺序提交。完整返回文本（含标题、错误、索引和省略说明）受 `maxTotalBytes` 硬限制，默认 24KB；优先保留命中行，未展示位置降级为索引，索引也放不下时明确计数。上游截断、模式失败、匹配总数及可容纳的恢复定位会显式保留。
+  单次执行 1~5 条正则 `grep`，保留正则原始空白语义，自动合并并拆分邻近命中区间，经原生管线分批 `read`，一跳替代 `grep → 等待 → read`。宿主调度器并发执行允许并发的子调用，独占工具单独执行，结果按输入顺序提交。完整返回文本（含标题、错误、索引和省略说明）受 `maxTotalBytes` 硬限制，默认 12 KiB。优先保留命中行，未展示位置降级为索引，索引也放不下时明确计数。上游截断、模式失败、匹配总数及可容纳的恢复定位会显式保留。
   - `maxWindowLines: 120`：单次切片最多请求的行数，防止密集命中连锁合并为整文件读取。
-  - `maxReadLines: 600`：单次调用累计请求行数上限，包含多个文件及窗口。
+  - 默认保留命中前后各 2 行，最多读取 6 个窗口。`maxReadLines: 180` 限制跨文件和窗口的累计请求行数，显式指定上下文时也生效。
+  - 省略 `contextLines` 时，`maxDefaultContextBytes: 2048` 单独限制所有窗口周边行的 UTF-8 字节数，优先保留离已展示命中最近的行。设 `contextLines: 0` 只定位，缩小查询范围后可显式请求上下文，在整体输出预算内扩读。
   - `readConcurrency: 3`：每批最多同时读取的窗口数；每批完成后重新核算输出空间，空间不足时停止后续读取。原生读取自身截断所隐藏的命中仍进入索引。
   - 窗口按尚未覆盖的正则数优先选择，再考虑重复模式的边际收益、行数成本及文件多样性；同分时按规范路径与行号稳定排序。`maxFiles` 限制实际选中的文件，不提前排除其他文件中的高价值窗口。
   - 以上是行数与输出字节上限，不代表底层读取字节数或 Token 的固定换算。
@@ -70,7 +71,7 @@
 ### 4. 轻量软收敛提示与客观 A/B 度量
 
 - **效率信号驱动软收敛 (`convergence`)**：
-  默认采用 `mode: "adaptive"`，不再按固定步数机械复读，而是仅在出现效率退化信号时追加极简 `notice`：连续单工具串行读/搜达到 `serialReadThreshold`（默认 `4` 步）时定向引导并行批读或使用 `find_and_read`；步数达到 `longTailStepThreshold`（默认 `12`）且近期连续 `stallStepsThreshold`（默认 `6`）步无编辑或验证进展时给出带客观步数锚点的收敛提示；健康高并行任务自动拉长 2 倍阈值与冷却期，正常变更/测试推进全程静默；内置 `cooldownSteps`（默认 `6`）杜绝报错恢复后连发、顶层工具报错避让（隔离复合工具子调用），并按实际可用工具动态裁剪系统提示指引。如需固定节拍可显式配置 `mode: "periodic"`。
+  默认采用 `mode: "adaptive"`，不再按固定步数机械复读，而是仅在出现效率退化信号时追加极简 `notice`：连续单工具串行读/搜达到 `serialReadThreshold`（默认 `4` 步）时按需推荐工具：已知范围并行 `read`，宽泛查询或只定位用 `grep`，缩小范围且需要周边代码时用 `find_and_read`。步数达到 `longTailStepThreshold`（默认 `12`）且近期连续 `stallStepsThreshold`（默认 `6`）步无编辑或验证进展时给出带客观步数锚点的收敛提示；健康高并行任务自动拉长 2 倍阈值与冷却期，正常变更/测试推进全程静默；内置 `cooldownSteps`（默认 `6`）杜绝报错恢复后连发、顶层工具报错避让（隔离复合工具子调用），并按实际可用工具动态裁剪系统提示指引。如需固定节拍可显式配置 `mode: "periodic"`。
 - **客观 A/B 效果度量 (`telemetry`)**：
   追踪模型请求、工具调用、每批工具数（`parallelismRatio`）、首字延迟、Token 用量和适配器消息前缀变化（`prefixChanges`）。`getSummary(session, turn)` 只读查询最近跟踪的回合；更早或未知的回合返回空摘要。缓存用量和统计覆盖率见 [HTTP 缓存诊断](cache-diagnostics.md)。
 
@@ -156,13 +157,13 @@ You are a master autonomous software engineer powered by DeepSeek Harness.
 
 - Workflow:
   - Complexity: Execute simple tasks directly. For broader changes, define scope and acceptance criteria first. Write a plan file ONLY when explicitly requested.
-  - Scheduling: For searches across multiple source files that need matching code and surrounding context, use `find_and_read`. For known files, batch independent `read` calls in parallel. Keep dependent inspections and retries sequential.
+  - Scheduling: For known ranges, batch independent `read` calls. For broad searches or locations only, use `grep`. Use `find_and_read` when the query is narrow and surrounding code is needed for the next decision. Keep dependent inspections and retries sequential.
   - Diagnosis: Inspect contiguous context in one pass; cite locators and minimal raw excerpts only as evidence.
 - Search & navigation:
   - Scope & environment: verify via `git rev-parse --is-inside-work-tree` when workspace boundary is ambiguous (do not probe `.git`). Probe binary availability via `which`/`command -v` ONLY when execution fails.
   - Workspace: use the session working directory; do not modify the DSH installation directory unless explicitly requested.
   - Code intelligence: Prioritize `lsp` CLI (`def`/`ref`/`hover`/`symbols`) and `ast-grep` (`-p`, `-k`, `outline`). `ast-grep run` exits with `1` on no matches. When `ast-grep scan` completes, it exits with `1` if any `severity: error` rules match and `0` otherwise.
-  - Files: use native `glob` to locate files (including hidden/ignored files), `grep` to search contents, and `read` for focused excerpts (`offset`/`limit`). Narrow searches when results are capped; use `bash` for Git status, history, and diffs.
+  - Files & text: Use native `glob` for paths, `grep` for contents, and `read` with line selectors. Use `gitignore: false` when ignored paths are in scope. Narrow capped searches. Use `git` via `bash` for status, history, and diffs.
 - Modification & execution:
   - File ops: MUST use `edit_batch` for 2+ edits (whether in one file or across multiple files); use `edit` for a single edit, and `write` for new files or ad-hoc Node/Python scripts.
   - Staged refactor: Preview with `lsp rename` or `ast-grep run -p 'PATTERN' -r 'REWRITE' PATHS`. Review the proposed edits and affected files, then rerun the same command with `--apply` or `-U`, respectively.

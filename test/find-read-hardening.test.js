@@ -37,14 +37,106 @@ for (const contextLines of [0, 1]) {
   });
 }
 
-test('find_and_read bounds the default 24KB including a large overflow index', async () => {
+test('find_and_read bounds the default 12 KiB including a large overflow index', async () => {
   const files = Object.fromEntries(Array.from({ length: 350 }, (_, i) => [`src/${i}-${'p'.repeat(80)}.ts`, 'needle']));
   await scenario({ files }, { pattern: 'needle', maxFiles: 1, maxWindows: 1 }, ({ output, reads }) => {
-    assert.ok(Buffer.byteLength(output) <= 24576);
+    assert.ok(Buffer.byteLength(output) <= 12 * 1024);
+    assert.ok(Buffer.byteLength(output) > 11 * 1024, 'fixture should exercise the default byte ceiling');
     assert.match(output, /Additional matches/);
     assert.match(output, /file index\(es\) omitted/);
     assert.equal(reads.length, 1);
   });
+});
+
+test('find_and_read defaults to two context lines and six read windows', async () => {
+  const source = Array.from({ length: 82 }, (_, i) => i % 10 === 5 ? 'needle' : 'context').join('\n');
+  await scenario({ files: { 'sparse.ts': source } }, { pattern: 'needle' }, ({ output, reads }) => {
+    assert.equal(reads.length, 6);
+    assert.ok(reads.every(({ args }) => args.limit === 5));
+    assert.match(output, /^  4: context\n  5: context\n> 6: needle\n  7: context\n  8: context$/m);
+    assert.match(output, /sparse\.ts: L66, L76/);
+  });
+});
+
+test('find_and_read enforces the default aggregate line budget even with explicit context', async () => {
+  const source = Array.from({ length: 240 }, (_, i) => i % 5 === 0 ? 'needle' : 'context').join('\n');
+  await scenario({ files: { 'dense.ts': source } }, { pattern: 'needle', contextLines: 2 }, ({ output, reads }) => {
+    assert.equal(reads.length, 2);
+    assert.ok(reads.every(({ args }) => args.limit <= 120));
+    assert.equal(reads.reduce((sum, { args }) => sum + args.limit, 0), 180);
+    const shown = new Set([...output.matchAll(/^> (\d+): needle$/gm)].map(match => Number(match[1])));
+    const omitted = Array.from({ length: 48 }, (_, i) => 1 + i * 5).filter(line => !shown.has(line));
+    assert.ok(omitted.length > 0);
+    assert.ok(output.includes(`dense.ts: ${omitted.slice(0, 6).map(line => `L${line}`).join(', ')}`));
+  });
+});
+
+test('default context budget prioritizes nearby rows across windows while explicit context opts in', async () => {
+  const near = '中😀'.repeat(36);
+  const far = '远😀'.repeat(52);
+  const files = Object.fromEntries(['alpha', 'beta', 'gamma'].map(term => [
+    `${term}.ts`, [far, near, `export function ${term}() {}`, near, far].join('\n')
+  ]));
+  const patterns = ['alpha', 'beta', 'gamma'];
+  function contextRows(output) {
+    return output.split('\n').filter(line => /^  \d+:/.test(line));
+  }
+  await scenario({ files }, { patterns }, ({ output, reads }) => {
+    assert.equal(reads.length, 3);
+    assert.equal([...output.matchAll(/^> 3: export function (\w+)/gm)].length, 3);
+    const rows = contextRows(output);
+    assert.equal(rows.filter(row => row.endsWith(near)).length, 6);
+    assert.ok(rows.length < 12);
+    assert.ok(rows.reduce((bytes, row) => bytes + Buffer.byteLength(row + '\n'), 0) <= 2048);
+    assert.match(output, /context omitted/);
+    assert.doesNotMatch(output, /\uFFFD/);
+  });
+  await scenario({ files }, { patterns, contextLines: 2 }, ({ output }) => {
+    assert.equal(contextRows(output).length, 12);
+    assert.doesNotMatch(output, /context omitted/);
+    assert.ok(Buffer.byteLength(output) <= 12 * 1024);
+  });
+});
+
+test('zero optional context budget still returns hit rows, read errors and recovery locations', async () => {
+  await scenario({
+    files: { 'a.ts': 'surrounding\nalpha\nsurrounding', 'b.ts': 'surrounding\nbeta' },
+    optimizerConfig: { compositeTools: { maxDefaultContextBytes: 0 } },
+    readHandler(args) {
+      if (args.file_path === 'b.ts') throw new Error('Access denied');
+      return '1: surrounding\n2: alpha\n3: surrounding';
+    }
+  }, { patterns: ['alpha', 'beta'] }, ({ output }) => {
+    assert.match(output, /^> 2: alpha$/m);
+    assert.match(output, /READ ERROR[\s\S]*Access denied/);
+    assert.match(output, /b\.ts: L2/);
+    assert.doesNotMatch(output, /surrounding/);
+  });
+});
+
+test('context compression preserves long read errors whenever the evidence fits', async () => {
+  const detail = `Access denied ${'中😀'.repeat(120)} FINAL_DIAGNOSTIC`;
+  const padding = 'p'.repeat(700);
+  const files = { 'a.ts': [padding, padding, 'alpha', padding, padding].join('\n'), 'b.ts': 'beta' };
+
+  // Exercise both context-only overflow and total overflow caused by optional rows.
+  for (const maxTotalBytes of [12288, 4096]) {
+    await scenario({
+      files,
+      optimizerConfig: { compositeTools: { maxTotalBytes } },
+      readHandler(args) {
+        if (args.file_path === 'b.ts') throw new Error(detail);
+        return files['a.ts'].split('\n').map((line, i) => `${i + 1}: ${line}`).join('\n');
+      }
+    }, { patterns: ['alpha', 'beta'] }, ({ output }) => {
+      assert.match(output, /^> 3: alpha$/m);
+      assert.match(output, /context omitted/);
+      assert.match(output, /READ ERROR/);
+      assert.ok(output.includes(detail), 'the complete diagnostic should fit after shrinking context');
+      assert.match(output, /b\.ts: L1/);
+      assert.ok(Buffer.byteLength(output) <= maxTotalBytes);
+    });
+  }
 });
 
 test('find_and_read retains matched rows when the first slice exceeds the budget', async () => {

@@ -36,6 +36,8 @@ export interface ConvergenceService {
 export interface BuildGuidanceOptions {
   hasFindAndRead?: boolean;
   hasEditBatch?: boolean;
+  hasRead?: boolean;
+  hasGrep?: boolean;
 }
 
 export declare const name: string;

@@ -8,12 +8,20 @@ export const SOURCE = 'optimizer-convergence';
 const SERIAL_READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep']);
 const READ_ONLY_TOOLS = new Set(['read', 'read_image', 'glob', 'grep', 'find_and_read', 'skill']);
 
-export function buildGuidance({ hasFindAndRead = true, hasEditBatch = true } = {}) {
+function readSearchGuidance({ hasRead, hasGrep, hasFindAndRead }) {
+  const routing = [];
+  if (hasRead) routing.push('Batch independent read calls for known ranges.');
+  if (hasGrep) routing.push('Use grep for broad searches or when you only need locations.');
+  if (hasRead && hasGrep && hasFindAndRead) {
+    routing.push('Use find_and_read with context for narrow searches that need surrounding code.');
+  }
+  return routing.length ? routing.join(' ') : 'Batch independent checks where possible.';
+}
+
+export function buildGuidance({ hasFindAndRead = true, hasEditBatch = true, hasRead = true, hasGrep = true } = {}) {
   return [
     "Work toward the user's completion criteria with as few model round trips as practical.",
-    hasFindAndRead
-      ? 'For searches across multiple source files that need matching code and surrounding context, use find_and_read. For known files, batch independent read calls in parallel. Keep dependent inspections and retries sequential.'
-      : 'For known files, batch independent read and search calls in parallel. Keep dependent inspections and retries sequential.',
+    `${readSearchGuidance({ hasRead, hasGrep, hasFindAndRead })} Keep dependent inspections and retries sequential.`,
     'Chain dependent shell steps with &&. Run long tests or builds separately when they need their own timeouts or logs.',
     'Before emitting a large payload or calculation, produce deliverables or reusable scripts to disk using native write and execute by file path. NEVER embed complete files, calculations, or large scripts in shell arguments (node -e, python -c, pwsh -Command).',
     hasEditBatch
@@ -43,16 +51,13 @@ export const ConvergenceConfig = z.object({
 
 function hasTool(ctx, toolName, agent, toolSet) {
   try {
-    if (!ctx?.tools?.get) return false;
-    if (toolSet !== undefined) {
-      return ctx.tools.get(toolName, agent, toolSet) !== undefined;
-    }
-    if (ctx.tools.get(toolName, agent) === undefined) return false;
+    const tools = ctx?.tools;
+    if (!tools?.get || tools.get(toolName, agent, toolSet) === undefined) return false;
     if (toolName === 'find_and_read') {
-      return ctx.tools.get('grep', agent) !== undefined && ctx.tools.get('read', agent) !== undefined;
+      return tools.get('grep', agent, toolSet) !== undefined;
     }
     if (toolName === 'edit_batch') {
-      return ctx.tools.get('edit', agent) !== undefined;
+      return tools.get('edit', agent, toolSet) !== undefined;
     }
     return true;
   } catch {
@@ -190,12 +195,14 @@ function evaluateReminder(state, currentStep, config, ctx, agent, toolSet) {
   }
 
   if (state.consecutiveSerialReads >= config.serialReadThreshold) {
-    const hasFindAndRead = hasTool(ctx, 'find_and_read', agent, toolSet);
+    const routing = readSearchGuidance({
+      hasRead: hasTool(ctx, 'read', agent, toolSet),
+      hasGrep: hasTool(ctx, 'grep', agent, toolSet),
+      hasFindAndRead: hasTool(ctx, 'find_and_read', agent, toolSet)
+    });
     return {
       signal: 'serial-exploration',
-      text: hasFindAndRead
-        ? `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] Batch independent reads in parallel or use find_and_read; conclude only if criteria and verification are met.`
-        : `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] Batch independent read/search calls in parallel; conclude only if criteria and verification are met.`,
+      text: `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] ${routing} Conclude only if criteria and verification are met.`,
       summary: 'Batch independent reads instead of serial single-tool exploration.'
     };
   }
@@ -277,10 +284,15 @@ export function applyConvergence(ctx, raw = {}) {
     ctx.systemPrompt.section({
       name: 'optimizer:convergence',
       order: 650,
-      text: (context) => buildGuidance({
-        hasFindAndRead: hasTool(ctx, 'find_and_read', context?.agent),
-        hasEditBatch: hasTool(ctx, 'edit_batch', context?.agent)
-      }),
+      text: ({ scope, agent, toolSet } = {}) => {
+        const toolScope = scope ?? agent;
+        return buildGuidance({
+          hasFindAndRead: hasTool(ctx, 'find_and_read', toolScope, toolSet),
+          hasEditBatch: hasTool(ctx, 'edit_batch', toolScope, toolSet),
+          hasRead: hasTool(ctx, 'read', toolScope, toolSet),
+          hasGrep: hasTool(ctx, 'grep', toolScope, toolSet)
+        });
+      },
       interpolate: false
     });
   }

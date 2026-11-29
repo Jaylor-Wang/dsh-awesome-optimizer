@@ -19,15 +19,16 @@ export const CompositeToolsConfig = z.object({
   findAndRead: z.boolean().default(true),
   editBatch: z.boolean().default(true),
   maxPatterns: z.number().step(1).min(1).max(10).default(5),
-  defaultContextLines: z.number().step(1).min(0).max(25).default(5),
+  defaultContextLines: z.number().step(1).min(0).max(25).default(2),
   maxFiles: z.number().step(1).min(1).max(12).default(5),
-  maxWindows: z.number().step(1).min(1).max(25).default(10),
+  maxWindows: z.number().step(1).min(1).max(25).default(6),
   maxWindowLines: z.number().step(1).min(1).max(1000).default(120),
-  maxReadLines: z.number().step(1).min(1).max(10000).default(600),
+  maxReadLines: z.number().step(1).min(1).max(10000).default(180),
+  maxDefaultContextBytes: z.number().step(1).min(0).max(1024 * 1024).default(2048),
   readConcurrency: z.number().step(1).min(1).max(8).default(3),
   maxBatchEdits: z.number().step(1).min(1).max(25).default(10),
   maxLineChars: z.number().step(1).min(100).max(50000).default(1500),
-  maxTotalBytes: z.number().step(1).min(512).max(1024 * 1024).default(24576),
+  maxTotalBytes: z.number().step(1).min(512).max(1024 * 1024).default(12288),
   maxPreflightBytes: z.number().step(1).min(4096).max(16 * 1024 * 1024).default(2 * 1024 * 1024),
   atomicEdits: z.boolean().default(false)
 });
@@ -268,7 +269,7 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
           },
           contextLines: {
             type: 'number',
-            description: `Lines before and after each match (0-25). Defaults to ${config.defaultContextLines}.`
+            description: `Lines before and after each match (0-25). Omit for compact context (${config.defaultContextLines} lines, ${config.maxDefaultContextBytes} context bytes). Set 0 for matches only or request more for a narrow query.`
           },
           maxFiles: {
             type: 'number',
@@ -304,7 +305,8 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
           );
         }
 
-        const contextLines = typeof args?.contextLines === 'number' && Number.isFinite(args.contextLines)
+        const hasExplicitContext = typeof args?.contextLines === 'number' && Number.isFinite(args.contextLines);
+        const contextLines = hasExplicitContext
           ? Math.max(0, Math.min(25, Math.floor(args.contextLines)))
           : config.defaultContextLines;
         const maxFiles = typeof args?.maxFiles === 'number' && Number.isFinite(args.maxFiles)
@@ -431,7 +433,7 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
             slices.push(collectReadSlice(batch[index], item.text ?? '', config.maxLineChars, item.error));
           }
         }
-        appendReadSlices(output, slices);
+        appendReadSlices(output, slices, hasExplicitContext ? Infinity : config.maxDefaultContextBytes);
         return finishFindOutput(output, rankedFiles);
       }
     }, { when: ({ agent }) => ctx.tools.get('grep', agent) !== undefined });
