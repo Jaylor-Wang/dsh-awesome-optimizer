@@ -697,6 +697,47 @@ fetched + globalThis.offset;
     }
   });
 
+  test('requireShellTool follows a registered shell’s async step condition for both kernels', async () => {
+    const host = await createTestRuntime({
+      script: [
+        [call('denied-py', EVAL_PYTHON_TOOL, { code: 'print("denied marker")' }),
+          call('denied-node', EVAL_NODE_TOOL, { code: 'console.log("denied marker")' })],
+        [call('allowed-py', EVAL_PYTHON_TOOL, { code: '2 + 2' }),
+          call('allowed-node', EVAL_NODE_TOOL, { code: '2 + 3' })],
+        [{ type: 'text', text: 'Done.' }]
+      ]
+    });
+    try {
+      const bash = host.ctx.tools.get('bash', host.agent);
+      let conditionChecks = 0;
+      host.agent.ctx.tools.register(bash, {
+        when: async () => {
+          conditionChecks++;
+          return host.requests.length > 0;
+        }
+      });
+      await host.run('Check conditional shell admission.');
+      assert.equal(host.errors.length, 0);
+      assert.equal(conditionChecks, 3);
+      for (const name of ['bash', EVAL_PYTHON_TOOL, EVAL_NODE_TOOL]) {
+        assert.deepEqual(host.requests.map(request => request.tools.some(tool => tool.name === name)), [false, true, true]);
+      }
+      const resultsAt = step => host.events.filter(event => event.type === 'tool/result' && event.data.step === step)
+        .map(event => event.data.message);
+      const denied = resultsAt(1);
+      assert.equal(denied.length, 2);
+      for (const result of denied) {
+        assert.equal(result.isError, true);
+        assert.match(result.content.map(block => block.text).join(' '), /unknown tool/i);
+      }
+      const allowed = resultsAt(2);
+      assert.deepEqual(allowed.map(result => result.isError), [false, false]);
+      assert.deepEqual(allowed.map(result => result.content[0].text).sort(), ['=> 4', '=> 5']);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   test('DaemonPool bounds primitive disposedKeys and tracks anonymous object sessions via WeakSet', () => {
     const pool = new DaemonPool({ maxDisposedKeys: 3 });
     try {

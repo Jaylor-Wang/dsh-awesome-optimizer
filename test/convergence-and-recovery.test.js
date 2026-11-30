@@ -182,6 +182,37 @@ test('convergence system guidance follows step-level admission and composite dep
   }
 });
 
+test('convergence runtime reminders use each step’s actual read and grep admission', async () => {
+  const host = await createTestRuntime({
+    files: { 'a.txt': 'needle' },
+    optimizerConfig: { convergence: { injectGuidance: false, serialReadThreshold: 2, cooldownSteps: 1 } },
+    script: [
+      [call('r1', 'read', { file_path: 'a.txt' })],
+      [call('r2', 'read', { file_path: 'a.txt' })],
+      [call('g1', 'grep', { pattern: 'needle' })],
+      [{ type: 'text', text: 'Done.' }]
+    ]
+  });
+  try {
+    for (const name of ['read', 'grep']) {
+      const tool = host.ctx.tools.get(name, host.agent);
+      host.agent.ctx.tools.register(tool, {
+        when: () => name === 'read' ? host.calls.length !== 2 : host.calls.length >= 2
+      });
+    }
+    await host.run('Inspect needle.');
+    assert.equal(host.errors.length, 0);
+    assert.deepEqual(findReminderTriggerSteps(host.requests), [3, 4]);
+    const [grepOnly, both] = findConvergenceEvents(host.events).map(event => event.data.content[0].text);
+    assert.match(grepOnly, /Use grep/);
+    assert.doesNotMatch(grepOnly, /Batch independent read calls|find_and_read/);
+    assert.match(both, /Batch independent read calls/);
+    assert.match(both, /Use find_and_read with context/);
+  } finally {
+    await host.dispose();
+  }
+});
+
 test('adaptive convergence detects long-tail stall, stays silent on healthy active tasks, and stretches threshold for high-parallel audits', async () => {
   // 1. Long-tail stall with non-parallel find_and_read (does not trip serial-exploration early)
   const files = {
@@ -537,6 +568,15 @@ test('failureRecovery recovers a rejected large write once via retry_failed_writ
     await host.run('Create output.txt');
     assert.equal(host.errors.length, 0);
     assert.equal(host.virtualFs.get('output.txt'), largeText);
+    const ordinaryTools = host.requests[0].tools;
+    const recoveryTools = host.requests[1].tools;
+    assert.ok(['find_and_read', 'edit_batch', 'eval_python', 'eval_node'].every(name =>
+      ordinaryTools.some(tool => tool.name === name)));
+    assert.deepEqual(recoveryTools.filter(tool => tool.name !== 'retry_failed_write'), ordinaryTools);
+    assert.equal(recoveryTools.filter(tool => tool.name === 'retry_failed_write').length, 1);
+    assert.deepEqual(host.requests[2].tools, ordinaryTools);
+    const notices = host.events.filter(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery');
+    assert.deepEqual(notices.map(event => event.data.source.callId), ['w-fail']);
 
     const stats = host.failureRecovery.getStats(host.agent.session);
     assert.equal(stats.attempted, 1);
@@ -640,10 +680,84 @@ test('failureRecovery preserves pending retry_failed_write across non-mutating e
     await host.run('Create computed.txt with intermediate eval');
     assert.equal(host.errors.length, 0);
     assert.equal(host.virtualFs.get('computed.txt'), largeText);
+    assert.deepEqual(host.requests.map(request => request.tools.some(tool => tool.name === 'retry_failed_write')),
+      [false, true, true, false]);
 
     const stats = host.failureRecovery.getStats(host.agent.session);
     assert.equal(stats.succeeded, 1);
     assert.equal(stats.invalidated, 0);
+  } finally {
+    await host.dispose();
+  }
+});
+
+test('failureRecovery hides the retry and its notice after a tool restriction', async t => {
+  for (const deniedTool of ['write', 'retry_failed_write']) {
+    await t.test(deniedTool, async () => {
+      let recordedCallId;
+      const host = await createTestRuntime({
+        script: [
+          [call('w-fail', 'write', { file_path: 'output.txt', content: 'L'.repeat(9000), justification: 'Unpaired justification' })],
+          [{ type: 'text', text: 'Recovery unavailable.' }]
+        ],
+        writeHandler() {
+          throw new Error(PAIRING_ERROR);
+        },
+        configureTools(ctx, owner) {
+          ctx.on('session/event', (session, event) => {
+            if (session !== owner.agent?.session || event.type !== 'step/end' || event.data.step !== 1) return;
+            recordedCallId = owner.failureRecovery.getRecord(session)?.callId;
+            owner.agent.ctx.tools.restrict({ deny: [deniedTool] });
+          });
+        }
+      });
+
+      try {
+        await host.run('Create output.txt');
+        assert.equal(host.errors.length, 0);
+        assert.equal(recordedCallId, 'w-fail');
+        assert.equal(host.requests.length, 2);
+        assert.ok(host.requests[1].tools.every(tool => ![deniedTool, 'retry_failed_write'].includes(tool.name)));
+        assert.ok(!host.events.some(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery'));
+        assert.ok(!host.virtualFs.has('output.txt'));
+      } finally {
+        await host.dispose();
+      }
+    });
+  }
+});
+
+test('failureRecovery waits for the original conditional write to be admitted again', async () => {
+  const content = 'L'.repeat(9000);
+  const host = await createTestRuntime({
+    script: [
+      [call('w-fail', 'write', { file_path: 'output.txt', content, justification: 'Unpaired justification' })],
+      [call('r1', 'read', { file_path: 'README.md' })],
+      [call('w-retry', 'retry_failed_write', { call_id: 'w-fail' })],
+      [{ type: 'text', text: 'Recovered.' }]
+    ],
+    writeHandler(args, _exec, files) {
+      if (args.justification) throw new Error(PAIRING_ERROR);
+      files.set(args.file_path, args.content);
+      return 'Write succeeded.';
+    }
+  });
+  try {
+    const write = host.ctx.tools.get('write', host.agent);
+    host.agent.ctx.tools.register(write, {
+      when: async () => host.calls.length !== 1
+    });
+    await host.run('Create output.txt.');
+    assert.equal(host.errors.length, 0);
+    const advertised = name => host.requests.map(request => request.tools.some(tool => tool.name === name));
+    assert.deepEqual(advertised('write'), [true, false, true, true]);
+    assert.deepEqual(advertised('retry_failed_write'), [false, false, true, false]);
+    const notices = host.events.filter(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery');
+    assert.equal(notices.length, 1);
+    assert.doesNotMatch(firstRequestText([host.requests[1]]), /To retry the same file path/);
+    assert.match(firstRequestText([host.requests[2]]), /To retry the same file path/);
+    assert.equal(host.virtualFs.get('output.txt'), content);
+    assert.equal(host.failureRecovery.getStats(host.agent.session).succeeded, 1);
   } finally {
     await host.dispose();
   }

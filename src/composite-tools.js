@@ -239,46 +239,27 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
   if (config.findAndRead) {
     ctx.tools.register({
       name: FIND_AND_READ_TOOL,
-      description: [
-        `Search code with 1 to ${config.maxPatterns} regex patterns and return merged, line-numbered context slices around matches in a single round-trip.`,
-        'Replaces sequential grep -> read loops while capping total output bytes.',
-        'Set contextLines=0 for a deduplicated match-only listing.'
-      ].join(' '),
+      description: 'Search narrow queries with grep and return merged, line-numbered context within a byte cap. Supply pattern or patterns.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          pattern: {
-            type: 'string',
-            description: 'Single ripgrep regex pattern to search for.'
-          },
+          pattern: { type: 'string', description: 'Ripgrep regex.' },
           patterns: {
             type: 'array',
             minItems: 1,
             maxItems: config.maxPatterns,
             items: { type: 'string' },
-            description: `1 to ${config.maxPatterns} ripgrep regex patterns, searched concurrently when the registered grep tool allows it.`
+            description: 'Ripgrep regexes; searched in parallel when supported.'
           },
-          path: {
-            type: 'string',
-            description: 'Directory or file to search. Defaults to the session workspace.'
-          },
-          include: {
-            type: 'string',
-            description: 'One positive glob filter for files (e.g. "*.ts", "*.{js,jsx}").'
-          },
+          path: { type: 'string', description: 'File or directory. Default: workspace.' },
+          include: { type: 'string', description: 'One positive file glob (e.g. "*.{js,jsx}").' },
           contextLines: {
             type: 'number',
-            description: `Lines before and after each match (0-25). Omit for compact context (${config.defaultContextLines} lines, ${config.maxDefaultContextBytes} context bytes). Set 0 for matches only or request more for a narrow query.`
+            description: `Lines per side (0–25). Default: ${config.defaultContextLines}, ${config.maxDefaultContextBytes} context bytes. 0: unique hits only.`
           },
-          maxFiles: {
-            type: 'number',
-            description: `Maximum files to return code slices for (1-12). Defaults to ${config.maxFiles}.`
-          },
-          maxWindows: {
-            type: 'number',
-            description: `Maximum merged context windows to read (1-25). Defaults to ${config.maxWindows}.`
-          }
+          maxFiles: { type: 'number', description: `File limit (1–12). Default: ${config.maxFiles}.` },
+          maxWindows: { type: 'number', description: `Merged read window limit (1–25). Default: ${config.maxWindows}.` }
         }
       },
       output: {

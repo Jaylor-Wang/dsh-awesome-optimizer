@@ -202,11 +202,7 @@ async function runEditPreflight(editsByPath, { isAtomic, fsService, cwd, signal,
 export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }) {
   ctx.tools.register({
     name: EDIT_BATCH_TOOL,
-    description: [
-      `Apply multiple targeted literal text edits (up to ${config.maxBatchEdits}) in a single file or across multiple files in a single tool call.`,
-      'Edits execute sequentially through the native edit tool pipeline with full sandbox, observation policy, and mutation checks.',
-      'Useful for multi-file refactoring or multi-location revisions without sequential single-edit round trips.'
-    ].join(' '),
+    description: 'Batch targeted literal edits across one or more files. Runs in order with native edit policies.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -214,42 +210,26 @@ export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }
       properties: {
         atomic: {
           type: 'boolean',
-          description: `Require successful preflight of every edit before writing; cannot be combined with sandbox_permissions. Once execution starts, stop on the first failure without rolling back applied edits. Not a transaction. Defaults to ${config.atomicEdits}.`
+          description: `Preflight all edits before writing. Stop on first dispatch failure, with no rollback. Incompatible with sandbox_permissions. Default: ${config.atomicEdits}.`
         },
         edits: {
           type: 'array',
           minItems: 1,
           maxItems: config.maxBatchEdits,
-          description: `List of literal text edits (1 to ${config.maxBatchEdits} edits) to apply sequentially in a single file or across multiple files.`,
           items: {
             type: 'object',
             additionalProperties: false,
             required: ['file_path', 'old_string', 'new_string'],
             properties: {
-              file_path: {
-                type: 'string',
-                description: 'Path to edit, resolved by the filesystem backend. Provide `file_path` before `old_string` and `new_string` in the arguments.'
-              },
-              old_string: {
-                type: 'string',
-                description: 'Literal text to replace.'
-              },
-              new_string: {
-                type: 'string',
-                description: 'Literal replacement text. Use an empty string to delete the match.'
-              },
-              replace_all: {
-                type: 'boolean',
-                description: 'Replace all matches. Defaults to false; when false, old_string must appear exactly once.'
-              },
-              justification: {
-                type: 'string',
-                description: 'Required with sandbox_permissions: one sentence for the user explaining why this exact edit needs the wider access.'
-              },
+              file_path: { type: 'string', description: 'Path to edit. Supply before old_string and new_string.' },
+              old_string: { type: 'string', description: 'Exact text to replace.' },
+              new_string: { type: 'string', description: 'Replacement text. Empty deletes the match.' },
+              replace_all: { type: 'boolean', description: 'Default false: old_string must occur exactly once.' },
+              justification: { type: 'string', description: 'Required with sandbox_permissions. Explain why this edit needs wider access in one sentence.' },
               sandbox_permissions: {
                 type: 'string',
                 enum: ['workspace-write', 'danger-full-access'],
-                description: 'The narrowest wider sandbox mode for a one-shot retry of the exact edit the sandbox just denied.'
+                description: 'Narrowest wider mode for one retry of this exact sandbox-denied edit.'
               }
             }
           }

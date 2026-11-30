@@ -1,5 +1,6 @@
 import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { observeStepTools } from './step-tool-admission.js';
 
 export const name = 'agent-optimizer-convergence';
 export const inject = ['systemPrompt', 'tools'];
@@ -196,9 +197,9 @@ function evaluateReminder(state, currentStep, config, ctx, agent, toolSet) {
 
   if (state.consecutiveSerialReads >= config.serialReadThreshold) {
     const routing = readSearchGuidance({
-      hasRead: hasTool(ctx, 'read', agent, toolSet),
-      hasGrep: hasTool(ctx, 'grep', agent, toolSet),
-      hasFindAndRead: hasTool(ctx, 'find_and_read', agent, toolSet)
+      hasRead: Boolean(toolSet) && hasTool(ctx, 'read', agent, toolSet),
+      hasGrep: Boolean(toolSet) && hasTool(ctx, 'grep', agent, toolSet),
+      hasFindAndRead: Boolean(toolSet) && hasTool(ctx, 'find_and_read', agent, toolSet)
     });
     return {
       signal: 'serial-exploration',
@@ -235,6 +236,7 @@ export function applyConvergence(ctx, raw = {}) {
   if (!config.enabled) return null;
 
   const states = new WeakMap();
+  const getStepTools = observeStepTools(ctx);
   const stateFor = (session, turn) => {
     if (!session) return null;
     let state = states.get(session);
@@ -349,7 +351,7 @@ export function applyConvergence(ctx, raw = {}) {
     if (state.stepHasError) return decision;
     if (decision.messages.length === 0 && (state.stepToolCount === 0 || state.stepConcluded)) return decision;
 
-    const evaluated = evaluateReminder(state, currentStep, config, ctx, agent, decision.toolSet);
+    const evaluated = evaluateReminder(state, currentStep, config, ctx, agent, getStepTools(agent, signal));
     if (!evaluated) return decision;
 
     const reminder = createUserMessage({

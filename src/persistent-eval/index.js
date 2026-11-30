@@ -1,6 +1,7 @@
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import z from '@deepseek-ai/schemastery';
 import { DaemonPool } from './daemon-pool.js';
+import { requireStepTool } from '../step-tool-admission.js';
 
 export { DaemonPool, PY_WORKER_SCRIPT, NODE_WORKER_SCRIPT } from './daemon-pool.js';
 export { StdioWorkerRunner } from './stdio-runner.js';
@@ -159,34 +160,25 @@ export function applyPersistentEval(ctx, rawConfig = {}) {
     ctx.effect(() => destroy);
   }
 
-  const registrationOptions = config.requireShellTool
-    ? { when: ({ agent }) => ctx.tools.get('bash', agent) !== undefined }
-    : undefined;
+  const register = definition => {
+    const options = config.requireShellTool
+      ? { when: ({ agent }) => ctx.tools.get('bash', agent) !== undefined }
+      : undefined;
+    ctx.tools.register(definition, options);
+    if (config.requireShellTool) requireStepTool(ctx, definition, admitted => admitted.has('bash'));
+  };
 
   if (config.python) {
-    ctx.tools.register({
+    register({
       name: EVAL_PYTHON_TOOL,
-      description: [
-        'Execute Python code inside a persistent stateful kernel.',
-        'Variables, functions, imports, and state persist across calls within the session.',
-        'Standard modules (math, re, json, time, collections, itertools, pathlib, difflib, csv) are eagerly pre-imported in scope.',
-        'The session working directory is synchronized before execution and exposed as CWD.',
-        'Trusted local execution only: this worker inherits the host environment and OS permissions, not the DSH filesystem or shell sandbox.',
-        'Use for exploratory calculations and data processing; return compact summaries without writing temp files to disk.'
-      ].join(' '),
+      description: 'Persistent Python kernel for calculations and data processing. Session state persists. Preloaded: math, re, json, time, collections, itertools, pathlib, difflib, csv. CWD tracks session cwd. Trusted local code only: runs with host privileges outside DSH sandbox isolation. Return compact summaries.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['code'],
         properties: {
-          code: {
-            type: 'string',
-            description: 'Python code to execute or expression to evaluate.'
-          },
-          reset: {
-            type: 'boolean',
-            description: 'Reset kernel state before execution. Defaults to false.'
-          }
+          code: { type: 'string' },
+          reset: { type: 'boolean', description: 'Clear state before running. Default: false.' }
         }
       },
       output: {
@@ -210,32 +202,20 @@ export function applyPersistentEval(ctx, rawConfig = {}) {
         });
         return evalToolResult(response);
       }
-    }, registrationOptions);
+    });
   }
 
   if (config.node) {
-    ctx.tools.register({
+    register({
       name: EVAL_NODE_TOOL,
-      description: [
-        'Execute JavaScript code inside a persistent stateful Node.js VM context.',
-        'Trusted local execution only: the VM is not a security sandbox, and its worker inherits the host environment and OS permissions, not the DSH sandbox.',
-        'Top-level declarations persist across synchronous calls; when using top-level await, assign shared state to globalThis (e.g. globalThis.x = await ...) to persist across turns.',
-        'The session working directory is synchronized before execution and exposed as CWD.',
-        'Use for rapid expression evaluation, AST exploration, and data transformations without writing temp files to disk.'
-      ].join(' '),
+      description: 'Persistent Node.js VM for JavaScript evaluation and data transforms. Sync declarations persist. With top-level await, save shared state on globalThis. CWD tracks session cwd. Trusted local code only: runs with host privileges outside DSH sandbox isolation.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['code'],
         properties: {
-          code: {
-            type: 'string',
-            description: 'JavaScript code to execute. Can be expressions, statements, or async code.'
-          },
-          reset: {
-            type: 'boolean',
-            description: 'Reset VM context before execution. Defaults to false.'
-          }
+          code: { type: 'string' },
+          reset: { type: 'boolean', description: 'Clear state before running. Default: false.' }
         }
       },
       output: {
@@ -259,7 +239,7 @@ export function applyPersistentEval(ctx, rawConfig = {}) {
         });
         return evalToolResult(response);
       }
-    }, registrationOptions);
+    });
   }
 
   return {

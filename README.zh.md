@@ -66,7 +66,7 @@
 - **Playwright 文件协议前置拦截 (`PLAYWRIGHT_FILE_PROTOCOL_BLOCKED`)**：
   在 `tools/pre-execute` 阶段主动检测并拦截 `playwright-cli open/goto file://...` 调用，立即引导模型使用本地 HTTP 环回服务访问，防止浏览器僵尸子进程残留与协议阻断异常。
 - **大文件覆写防御与快速重放恢复 (`failureRecovery`)**：
-  保护已存在的大文件不被全量 `write` 误覆盖；针对大文件写入（8KB–1MB）因缺失配对 `justification` 被拒的场景，提供 `retry_failed_write` 快捷工具，由宿主从缓存直接重放，避免大模型重新生成数千行代码。
+  保护已存在的大文件不被全量 `write` 误覆盖；大文件写入（8KB–1MB）因 `justification` 未与 `sandbox_permissions` 配对而被拒时，仅在当前 Agent 持有有效恢复记录的步骤提供 `retry_failed_write`。恢复提示附上原调用 ID，宿主复用原始内容，省去模型重新生成。
 
 ### 4. 轻量软收敛提示与客观 A/B 度量
 

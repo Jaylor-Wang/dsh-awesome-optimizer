@@ -66,7 +66,7 @@ High-performance runtime policy guards, persistent Python & Node evaluation daem
 - **Playwright File Protocol Guard (`PLAYWRIGHT_FILE_PROTOCOL_BLOCKED`)**:
   Pre-execution guard against `playwright-cli open/goto file://...` commands, steering models toward local HTTP loopback servers to prevent protocol errors and orphaned browser processes.
 - **Full Overwrite Protection & Single-Shot Recovery (`failureRecovery`)**:
-  Prevents accidental destructive `write` overwrites on existing large files when `edit` is available. Automatically registers `retry_failed_write` when a large write (8KB–1MB) is rejected due to an unpaired justification, avoiding costly regeneration.
+  Prevents accidental destructive `write` overwrites on existing large files when `edit` is available. Exposes `retry_failed_write` only while the current agent has a recoverable large write (8KB–1MB) rejected for an unpaired justification. A recovery notice supplies the original call ID so the model can reuse the payload.
 
 ### 4. Lightweight Convergence & Objective A/B Telemetry
 

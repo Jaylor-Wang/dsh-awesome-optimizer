@@ -3,6 +3,7 @@ import z from '@deepseek-ai/schemastery';
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { normalizePath } from './runtime-policy.js';
+import { observeStepTools, requireStepTool } from './step-tool-admission.js';
 
 export const RECOVERY_SOURCE = 'optimizer-write-recovery';
 export const RETRY_TOOL = 'retry_failed_write';
@@ -103,6 +104,13 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
 
   const service = { getRecord, getStats };
 
+  const getRecoverableRecord = agent => {
+    const state = states.get(agent.session);
+    const record = state?.record;
+    return record?.isValid(agent, state.turn) ? record : undefined;
+  };
+  const getStepTools = observeStepTools(ctx);
+
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
       states.set(session, {
@@ -193,9 +201,10 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
     const decision = await next();
     if (decision.kind !== 'enter' || signal.aborted) return decision;
     if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision;
+    const record = getRecoverableRecord(agent);
+    const stepTools = getStepTools(agent, signal);
+    if (!record || record.notified || stepTools?.view(agent).get(RETRY_TOOL) !== retryDefinition) return decision;
     const state = states.get(agent.session);
-    const record = state?.record;
-    if (!record || record.owner !== agent || record.notified) return decision;
     if (decision.messages.length === 0 && (state.rootResults === 0 || state.concluded)) return decision;
     const notice = createUserMessage({
       content: [{
@@ -216,15 +225,15 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
     return { ...decision, messages: [...decision.messages, notice] };
   }, { prepend: true });
 
-  ctx.tools.register({
+  const retryDefinition = {
     name: RETRY_TOOL,
-    description: 'Retry the latest large write rejected for an unpaired justification, using its original call ID and exact contents. Removes only that invalid justification. Current permissions apply; consumes the reference once.',
+    description: 'Retry the rejected large write once with its original path and content, dropping only the unpaired justification. Current permissions apply.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['call_id'],
       properties: {
-        call_id: { type: 'string', description: 'Original failed write call ID supplied by the recovery notice.' }
+        call_id: { type: 'string', description: 'Failed write call ID from the recovery notice.' }
       }
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
@@ -278,7 +287,12 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
       if (result.concludesTurn) exec.concludeTurn();
       return result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     }
-  }, { when: ({ agent }) => ctx.tools.get('write', agent) !== undefined });
+  };
+  ctx.tools.register(retryDefinition, { when: ({ agent }) => getRecoverableRecord(agent) !== undefined });
+  requireStepTool(ctx, retryDefinition, (admitted, agent) => {
+    const record = getRecoverableRecord(agent);
+    return record !== undefined && admitted.get('write') === record.definition;
+  });
 
   return service;
 }
