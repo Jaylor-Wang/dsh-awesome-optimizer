@@ -19,7 +19,8 @@ function countOccurrences(haystack, needle) {
 export function simulateEditsOnContent(initialContent, items, normalizeLineEndings = true) {
   const normalize = text => (normalizeLineEndings ? text.replaceAll('\r\n', '\n') : text);
   let simulated = normalize(initialContent);
-  for (const { index, item } of items) {
+  for (const [position, { index, item }] of items.entries()) {
+    const snapshotNote = position > 0 ? '\nContext shown after simulating earlier edits in this batch.' : '';
     const oldString = normalize(item.old_string);
     if (!oldString) {
       return {
@@ -34,7 +35,7 @@ export function simulateEditsOnContent(initialContent, items, normalizeLineEndin
       return {
         ok: false,
         failedIndex: index,
-        reason: `Pre-flight failed at edit #${index + 1} (${item.file_path}): old_string not found (no changes written to this file).\n\n${hint}`
+        reason: `Pre-flight failed at edit #${index + 1} (${item.file_path}): old_string not found (no changes written to this file).${snapshotNote}\n\n${hint}`
       };
     }
     if (!item.replace_all && matches > 1) {
@@ -42,7 +43,7 @@ export function simulateEditsOnContent(initialContent, items, normalizeLineEndin
       return {
         ok: false,
         failedIndex: index,
-        reason: `Pre-flight failed at edit #${index + 1} (${item.file_path}): old_string matched ${matches} locations; set replace_all=true or provide more context.\n\n${hint}`
+        reason: `Pre-flight failed at edit #${index + 1} (${item.file_path}): old_string matched ${matches} locations; set replace_all=true or provide more context.${snapshotNote}\n\n${hint}`
       };
     }
     simulated = simulated.split(oldString).join(normalize(item.new_string));
@@ -172,18 +173,18 @@ async function runEditPreflight(editsByPath, { isAtomic, fsService, cwd, signal,
       signal.throwIfAborted();
 
       if (probe.reason === 'missing') {
-        preflightBlockedPaths.set(pathKey, `Pre-flight failed (${filePath}): target file does not exist (no changes written).`);
+        preflightBlockedPaths.set(pathKey, { failedIndex: group[0].index, reason: `Pre-flight failed (${filePath}): target file does not exist (no changes written).` });
         break;
       }
       if (probe.reason === 'oversized') {
         if (isAtomic) {
-          preflightBlockedPaths.set(pathKey, `Pre-flight skipped (${filePath}): file exceeds maxPreflightBytes (${maxPreflightBytes} bytes; no edits dispatched).`);
+          preflightBlockedPaths.set(pathKey, { reason: `Pre-flight skipped (${filePath}): file exceeds maxPreflightBytes (${maxPreflightBytes} bytes; no edits dispatched).` });
         }
         break;
       }
       if (!probe.ok || (content !== undefined && probe.content !== content)) {
         if (isAtomic) {
-          preflightBlockedPaths.set(pathKey, `Pre-flight could not verify a readable, consistent snapshot for ${filePath} (no edits dispatched).`);
+          preflightBlockedPaths.set(pathKey, { reason: `Pre-flight could not verify a readable, consistent snapshot for ${filePath} (no edits dispatched).` });
         }
         break;
       }
@@ -192,7 +193,7 @@ async function runEditPreflight(editsByPath, { isAtomic, fsService, cwd, signal,
 
     if (content !== undefined && !preflightBlockedPaths.has(pathKey)) {
       const sim = simulateEditsOnContent(content, group, true);
-      if (!sim.ok) preflightBlockedPaths.set(pathKey, sim.reason);
+      if (!sim.ok) preflightBlockedPaths.set(pathKey, sim);
     }
   }
 
@@ -222,7 +223,7 @@ export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }
             required: ['file_path', 'old_string', 'new_string'],
             properties: {
               file_path: { type: 'string', description: 'Path to edit. Supply before old_string and new_string.' },
-              old_string: { type: 'string', description: 'Exact text to replace.' },
+              old_string: { type: 'string', description: 'Literal text from the current file or an earlier edit in this batch. Preserve spaces and indentation. Omit read line numbers.' },
               new_string: { type: 'string', description: 'Replacement text. Empty deletes the match.' },
               replace_all: { type: 'boolean', description: 'Default false: old_string must occur exactly once.' },
               justification: { type: 'string', description: 'Required with sandbox_permissions. Explain why this edit needs wider access in one sentence.' },
@@ -284,7 +285,7 @@ export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }
         for (const [index, msg] of invalidEntries.entries()) {
           reasons.push(`=== [ERROR] ${String(edits[index]?.file_path ?? `<invalid-${index}>`)} ===\n[ERROR] ${msg}`);
         }
-        for (const [, reason] of preflightBlockedPaths.entries()) {
+        for (const { reason } of preflightBlockedPaths.values()) {
           reasons.push(`=== [ERROR] Pre-flight ===\n[ERROR] ${reason}`);
         }
         throw new HarnessError(
@@ -329,12 +330,16 @@ export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }
           continue;
         }
         const pathKey = pathKeys.get(index);
-        if (preflightBlockedPaths.has(pathKey)) {
+        const preflightFailure = preflightBlockedPaths.get(pathKey);
+        if (preflightFailure) {
           if (state) state.editsFailed++;
+          const { failedIndex, reason } = preflightFailure;
           subResults.push({
             filePath: item.file_path,
             isError: true,
-            text: `[ERROR] ${preflightBlockedPaths.get(pathKey)}`
+            text: index === failedIndex
+              ? `[ERROR] ${reason}`
+              : `[ERROR] Skipped edit #${index + 1}: pre-flight blocked this file at edit #${failedIndex + 1}.`
           });
           continue;
         }

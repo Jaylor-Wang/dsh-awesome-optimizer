@@ -113,6 +113,40 @@ test('findBestEditMatch locates rare anchor lines amidst noisy braces and falls 
   assert.ok(hint.split('\n').length <= 13);
 });
 
+test('buildEditFailureHint suggests the exact old_string for a uniquely identified indentation-only mismatch', () => {
+  const line = '   - 第 1 集落地“黄金前 3 秒”视觉异常/失衡；后半句保留。';
+  const oldString = '    - 第 1 集落地“黄金前 3 秒”视觉异常/失衡；';
+  const hint = buildEditFailureHint(`## 格式\r\n${line}\r\n`, oldString);
+  assert.match(hint, /indentation differs/);
+  assert.ok(hint.includes(`Retry with old_string = ${JSON.stringify(oldString.slice(1))}`));
+  assert.doesNotMatch(hint.split('\n')[0], /后半句保留/);
+
+  const ambiguous = buildEditFailureHint(`${line}\n${line}\n`, oldString);
+  assert.doesNotMatch(ambiguous, /Retry with old_string/);
+
+  const multiline = buildEditFailureHint('   - 旧格式\r\n   - 继续说明\r\n正文', '    - 旧格式\n    - 继续说明\n');
+  assert.ok(multiline.includes(`Retry with old_string = ${JSON.stringify('   - 旧格式\n   - 继续说明\n')}`));
+  assert.doesNotMatch(buildEditFailureHint('   - 旧格式\n   - 继续说明', '    - 旧格式\n  '), /Retry with old_string/);
+});
+
+test('buildEditFailureHint keeps long candidate lines together within the byte budget', () => {
+  const earlier = '前文'.repeat(100);
+  const actual = `${'核对条目、'.repeat(30)}密集伪精炼词`;
+  const next = `${'回看对白、'.repeat(24)}再调整`;
+  const doc = [earlier, earlier, earlier, actual, next, '结尾'].join('\n');
+  const oldString = `${actual.replace('精炼词', '精炼修饰词')}\n${next}`;
+  const hint = buildEditFailureHint(doc, oldString);
+  assert.match(hint, /Closest match near lines 4-5/);
+  assert.ok(hint.includes(`4 | ${actual}\n5 | ${next}`));
+  assert.ok(Buffer.byteLength(hint) <= 2048);
+  assert.doesNotMatch(hint, /Retry with old_string/);
+
+  const oversized = buildEditFailureHint(doc, oldString, { maxHintBytes: 256 });
+  assert.match(oversized, /Re-read lines 4-5/);
+  assert.doesNotMatch(oversized, /Copy exact|\|/);
+  assert.ok(Buffer.byteLength(oversized) <= 256);
+});
+
 test('buildEditFailureHint reports exact line locations for multiple matches', () => {
   const doc = [
     'const first = 1;',
@@ -256,7 +290,10 @@ test('editRecovery enriches both edit_batch sub-dispatch failures and edit_batch
     const output = results[0].data.message.content.map(b => b.text).join('\n');
     // Sub-dispatch enriched via tools/post-execute
     assert.match(output, /2 \| export const port = 3000;/);
-    // Pre-flight enriched against simulated content (hunk #1 applied in simulation!)
+    // Pre-flight enriched against simulated content (the earlier same-file edit was simulated).
+    assert.match(output, /Skipped edit #2: pre-flight blocked this file at edit #3/);
+    assert.equal(output.match(/Pre-flight failed at edit #3/g)?.length, 1);
+    assert.match(output, /after simulating earlier edits in this batch/);
     assert.match(output, /1 \| stepOneUpdated\(\);/);
     assert.match(output, /2 \| const mode = "production";/);
     // Neither file was modified on disk

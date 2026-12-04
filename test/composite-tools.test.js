@@ -384,6 +384,36 @@ test('edit_batch atomic=true aborts entire cross-file batch on pre-flight failur
   }
 });
 
+test('strict edit_batch rejects indentation drift and applies a corrected retry in order', async () => {
+  const file = 'skill.md';
+  const original = '标题\n   - 原说明；其余内容保留。\n';
+  const correctAnchor = '   - 原说明；';
+  const first = { file_path: file, old_string: '标题', new_string: '新标题' };
+  const second = { file_path: file, old_string: ` ${correctAnchor}`, new_string: '   - 新说明；' };
+  const host = await createTestRuntime({
+    files: { [file]: original },
+    configureTools(ctx, { virtualFs }) {
+      ctx.get('fs').readFile = async filePath => virtualFs.get(filePath);
+    }
+  });
+  try {
+    const batch = host.ctx.tools.get('edit_batch', host.agent);
+    const execute = (callId, lastEdit) => batch.execute({ atomic: true, edits: [first, lastEdit] }, {
+      agent: host.agent, callId, rootCallId: callId, signal: new AbortController().signal, deferContext() {}
+    });
+    await assert.rejects(execute('bad-indent', second), error => {
+      assert.equal(error.code, 'EDIT_BATCH_PREFLIGHT_FAILED');
+      assert.ok(error.message.includes(`Retry with old_string = ${JSON.stringify(correctAnchor)}`));
+      return true;
+    });
+    assert.equal(host.calls.filter(c => c.name === 'edit').length, 0);
+    assert.equal(host.virtualFs.get(file), original);
+    await execute('corrected-indent', { ...second, old_string: correctAnchor });
+    assert.equal(host.calls.filter(c => c.name === 'edit').length, 2);
+    assert.equal(host.virtualFs.get(file), '新标题\n   - 新说明；其余内容保留。\n');
+  } finally { await host.dispose(); }
+});
+
 test('strict edit_batch aborts before dispatch when preflight cannot verify a target', async t => {
   for (const mode of ['denied', 'no-reader', 'no-identity', 'escalation', 'unpaired-justification']) {
     await t.test(mode, async () => {

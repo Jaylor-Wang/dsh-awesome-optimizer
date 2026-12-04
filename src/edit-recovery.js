@@ -99,6 +99,40 @@ function findExactOccurrences(content, needle, maxLocations = 3) {
   return { count, locations };
 }
 
+function findIndentationCandidate(content, oldString) {
+  const normalizedContent = content.replaceAll('\r\n', '\n');
+  const normalizedOld = oldString.replaceAll('\r\n', '\n');
+  if (normalizedContent.includes(normalizedOld)) return null;
+
+  const query = normalizedOld.split('\n');
+  const withoutIndent = line => line.replace(/^[ \t]+/, '');
+  const bodies = query.map(withoutIndent);
+  if (!bodies[0] || !query.some((line, i) => line !== bodies[i])) return null;
+  if (query.at(-1) && !bodies.at(-1)) return null;
+
+  const lines = normalizedContent.split('\n');
+  let candidate = null;
+  for (let start = 0; start <= lines.length - query.length; start++) {
+    const matched = [];
+    for (let i = 0; i < query.length; i++) {
+      const line = lines[start + i];
+      const body = withoutIndent(line);
+      // A literal edit may end in the middle of a line, including right after a newline.
+      if (i === query.length - 1 && query[i] === '') {
+        matched.push('');
+      } else if (i === query.length - 1 ? body.startsWith(bodies[i]) : body === bodies[i]) {
+        matched.push(line.slice(0, line.length - body.length + bodies[i].length));
+      } else {
+        break;
+      }
+    }
+    if (matched.length !== query.length) continue;
+    if (candidate) return null;
+    candidate = { text: matched.join('\n'), startLine: start + 1, endLine: start + query.length };
+  }
+  return candidate && findExactOccurrences(normalizedContent, candidate.text, 0).count === 1 ? candidate : null;
+}
+
 /**
  * Locate the best matching region in `content` for a failed `oldString`.
  */
@@ -292,7 +326,7 @@ function formatNumberedWindow(lines, startLine, endLine, maxLineChars = 240) {
   const width = String(to).length;
   const out = [];
   for (let lineNo = from; lineNo <= to; lineNo++) {
-    const raw = lines[lineNo - 1].replace(/\r$/, '');
+    const raw = lines[lineNo - 1];
     const clipped = raw.length > maxLineChars
       ? `${raw.slice(0, maxLineChars)}... [+${raw.length - maxLineChars} chars]`
       : raw;
@@ -366,14 +400,27 @@ function trimToMaxBytes(text, maxBytes) {
  * Build a concise, line-numbered recovery hint for a failed edit on `content`.
  */
 export function buildEditFailureHint(content, oldString, options = {}) {
-  const contextLines = options.contextLines ?? 6;
-  const maxSnippetLines = options.maxSnippetLines ?? 20;
   const maxHintBytes = options.maxHintBytes ?? 2048;
   const maxMultiMatchLocations = options.maxMultiMatchLocations ?? 3;
   const filePath = options.filePath || 'target file';
 
   const match = findBestEditMatch(content, oldString, { maxMultiMatchLocations });
   const lines = splitNormalizedLines(content);
+
+  const indentationCandidate = typeof content === 'string' && typeof oldString === 'string' && oldString
+    ? findIndentationCandidate(content, oldString)
+    : null;
+  if (indentationCandidate) {
+    const { text, startLine, endLine } = indentationCandidate;
+    const correction = `Retry with old_string = ${JSON.stringify(text)}. Check the indentation in new_string too.`;
+    const suggestion = `[edit-recovery] Leading indentation differs in '${filePath}'. ${correction}`;
+    const remainingBytes = maxHintBytes - Buffer.byteLength(suggestion, 'utf8');
+    if (remainingBytes >= 0) {
+      const region = { kind: 'whitespace-mismatch', startLine, endLine, notes: match.notes };
+      const context = formatRecoveryContext(region, lines, options, remainingBytes - 1);
+      return context ? `${suggestion}\n${context}` : suggestion;
+    }
+  }
 
   if (match.kind === 'multiple-matches') {
     const locSummary = match.locations
@@ -392,27 +439,34 @@ export function buildEditFailureHint(content, oldString, options = {}) {
     return trimToMaxBytes(text, maxHintBytes);
   }
 
+  return formatRecoveryContext(match, lines, options, maxHintBytes);
+}
+
+function formatRecoveryContext(match, lines, options, maxHintBytes) {
+  const filePath = options.filePath || 'target file';
   if (match.kind === 'no-close-match') {
-    return `[edit-recovery] No close match for old_string in '${filePath}' (${match.totalLines} lines). Re-read the target region before retrying.`;
+    return trimToMaxBytes(`[edit-recovery] No close match for old_string in '${filePath}' (${match.totalLines} lines). Re-read the target region before retrying.`, maxHintBytes);
   }
 
-  const { from, to } = clampWindowToLineBudget(
-    match.startLine,
-    match.endLine,
-    lines.length,
-    contextLines,
-    maxSnippetLines
-  );
-
+  const { startLine, endLine } = match;
   const label = match.kind === 'whitespace-mismatch'
-    ? `Exact match after whitespace/indentation normalization at lines ${match.startLine}-${match.endLine}`
-    : `Closest match near lines ${match.startLine}-${match.endLine}`;
-  const noteText = match.notes?.length ? ` (${match.notes.join('; ')})` : '';
-  const hint = [
-    `[edit-recovery] ${label} in '${filePath}'${noteText}. Copy exact lines ${from}-${to} below:`,
-    formatNumberedWindow(lines, from, to)
-  ].join('\n');
-  return trimToMaxBytes(hint, maxHintBytes);
+    ? `Exact match after whitespace/indentation normalization at lines ${startLine}-${endLine}`
+    : `Closest match near lines ${startLine}-${endLine}`;
+  const notes = match.notes?.length ? ` (${match.notes.join('; ')})` : '';
+  const header = `[edit-recovery] ${label} in '${filePath}'${notes}.`;
+  const maxSnippetLines = options.maxSnippetLines ?? 20;
+  const render = (from, to) => `${header} Inspect these lines before retrying:\n${formatNumberedWindow(lines, from, to, Infinity)}`;
+
+  if (endLine - startLine + 1 <= maxSnippetLines) {
+    const span = render(startLine, endLine);
+    if (Buffer.byteLength(span, 'utf8') <= maxHintBytes) {
+      const { from, to } = clampWindowToLineBudget(startLine, endLine, lines.length, options.contextLines ?? 6, maxSnippetLines);
+      const context = render(from, to);
+      return Buffer.byteLength(context, 'utf8') <= maxHintBytes ? context : span;
+    }
+  }
+
+  return trimToMaxBytes(`${header} Excerpt truncated. Re-read lines ${startLine}-${endLine} before retrying.`, maxHintBytes);
 }
 
 async function readTargetForRecovery(filePath, cwd, fsService, signal, maxInspectBytes) {
