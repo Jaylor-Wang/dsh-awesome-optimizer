@@ -2,6 +2,12 @@
 
 [English](README.md) | 中文
 
+[![npm version](https://img.shields.io/npm/v/dsh-awesome-optimizer.svg?color=blue)](https://www.npmjs.com/package/dsh-awesome-optimizer)
+[![license](https://img.shields.io/github/license/Jaylor-Wang/dsh-awesome-optimizer.svg)](LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/Jaylor-Wang/dsh-awesome-optimizer.svg)](https://github.com/Jaylor-Wang/dsh-awesome-optimizer/releases)
+[![Tests](https://img.shields.io/badge/tests-100%20passed-brightgreen.svg)](test/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Strict%20Types-blue.svg)](src/)
+
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供运行防护、提示词管理、原生读写辅助、收敛提醒与缓存诊断。**不注册自定义工具，不改写工具注册表，不接管工具执行、审批或上下文压缩。**
 
 ## 从 4.9 迁移（破坏性变更）

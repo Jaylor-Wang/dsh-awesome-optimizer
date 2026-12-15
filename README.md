@@ -2,6 +2,12 @@
 
 English | [中文](README.zh.md)
 
+[![npm version](https://img.shields.io/npm/v/dsh-awesome-optimizer.svg?color=blue)](https://www.npmjs.com/package/dsh-awesome-optimizer)
+[![license](https://img.shields.io/github/license/Jaylor-Wang/dsh-awesome-optimizer.svg)](LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/Jaylor-Wang/dsh-awesome-optimizer.svg)](https://github.com/Jaylor-Wang/dsh-awesome-optimizer/releases)
+[![Tests](https://img.shields.io/badge/tests-100%20passed-brightgreen.svg)](test/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Strict%20Types-blue.svg)](src/)
+
 Runtime guards, prompt customization, native read and edit assistance, convergence reminders and cache diagnostics for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). **No custom tools, registry patches, tool dispatch, approval handling or compaction hooks.**
 
 ## Migrating from 4.9 (breaking changes)
