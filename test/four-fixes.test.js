@@ -4,35 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { CacheDiagnostics } from '../src/cache-diagnostics.js';
 import { applyTelemetry } from '../src/telemetry.js';
-import { createTestRuntime, call } from './support/runtime.js';
-
-test('atomic batch rejects identical and empty old strings before any edit dispatch', async () => {
-  for (const old of ['same', '']) {
-    const host = await createTestRuntime({
-      files: { 'a.txt': 'first', 'b.txt': 'same' },
-      configureTools(ctx, { virtualFs }) {
-        ctx.get('fs').readFile = async filePath => virtualFs.get(filePath);
-      },
-      script: [
-        [call('invalid-batch', 'edit_batch', { atomic: true, edits: [
-          { file_path: 'a.txt', old_string: 'first', new_string: 'changed' },
-          { file_path: 'b.txt', old_string: old, new_string: 'same' }
-        ] })], [{ type: 'text', text: 'done' }]
-      ]
-    });
-    try {
-      await host.run('Validate atomic preflight');
-      const result = host.events.find(event => event.type === 'tool/result').data.message;
-      assert.equal(result.isError, true);
-      const output = result.content.map(block => block.text).join('\n');
-      assert.match(output, /\[ERROR\] b\.txt ===\n\[ERROR\] Invalid edit entry: old_string must be non-empty and differ from new_string\./);
-      assert.equal(host.calls.filter(c => c.name === 'edit').length, 0);
-      assert.equal(host.virtualFs.get('a.txt'), 'first');
-      assert.equal(host.virtualFs.get('b.txt'), 'same');
-      assert.equal(host.compositeTools.getStats(host.agent.session).editsFailed, 2);
-    } finally { await host.dispose(); }
-  }
-});
 
 test('diagnostic initialization failure leaves telemetry enabled', () => {
   const hooks = [];

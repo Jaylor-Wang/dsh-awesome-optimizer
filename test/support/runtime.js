@@ -320,8 +320,6 @@ export async function createTestRuntime({
     owner.telemetry = ctx.get('agentTelemetry');
     owner.runtimePolicy = ctx.get('runtimePolicy');
     owner.fileMutationPolicy = ctx.get('fileMutationPolicy');
-    owner.failureRecovery = ctx.get('failureRecovery');
-    owner.compositeTools = ctx.get('compositeTools');
     owner.readGuard = ctx.get('readGuard');
     owner.editRecovery = ctx.get('editRecovery');
 
@@ -346,10 +344,6 @@ export async function createTestRuntime({
       const customPrompt = ctx.get('customPrompt');
       if (customPrompt && typeof customPrompt.dispose === 'function') {
         customPrompt.dispose();
-      }
-      const evalService = ctx.get('persistentEval');
-      if (evalService && typeof evalService.destroy === 'function') {
-        evalService.destroy();
       }
       for (const h of [...handles].reverse()) await h.dispose();
       for (const f of [...fibers].reverse()) await f.dispose();

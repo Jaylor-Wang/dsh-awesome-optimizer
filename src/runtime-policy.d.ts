@@ -6,7 +6,6 @@ export type RuntimePolicyMode = 'off' | 'observe' | 'enforce';
 export interface RuntimePolicyOptions {
   mode?: RuntimePolicyMode;
   noProgressLimit?: number;
-  recoveryAttemptLimit?: number;
   minLargeWriteBytes?: number;
   maxShellCommandBytes?: number;
   maxInlineScriptBytes?: number;

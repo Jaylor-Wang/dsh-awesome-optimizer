@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
+import { attachPolicies, service } from './policy-hooks.js';
 
 export const POLICY_SOURCE = 'optimizer-runtime-policy';
 
 export const RuntimePolicyConfig = z.object({
   mode: z.union(['off', 'observe', 'enforce']).default('enforce'),
   noProgressLimit: z.number().step(1).min(1).default(2),
-  recoveryAttemptLimit: z.number().step(1).min(1).max(1).default(1),
   minLargeWriteBytes: z.number().step(1).min(1).default(8192),
   maxShellCommandBytes: z.number().step(1).min(256).default(4096),
   maxInlineScriptBytes: z.number().step(1).min(128).default(512),
@@ -43,15 +43,6 @@ export function normalizePath(filePath, cwd = '') {
   return isWindowsPath ? normalized.toLowerCase() : normalized;
 }
 
-function normalizeTargetPath(name, targetPath, cwd = '') {
-  if (name === 'edit_batch' && typeof targetPath === 'string' && targetPath) {
-    return Array.from(new Set(
-      targetPath.split(',').map(part => normalizePath(part, cwd)).filter(Boolean)
-    )).join(',');
-  }
-  return normalizePath(targetPath, cwd);
-}
-
 /**
  * Size bucket to ensure fingerprint captures payload scale without storing payload bytes.
  */
@@ -71,7 +62,7 @@ export function computeFingerprint({ name, targetPath, opClass, errorCode, isErr
   const parts = [
     name ?? '',
     opClass ?? 'generic',
-    normalizeTargetPath(name, targetPath),
+    normalizePath(targetPath),
     isError ? (errorCode ?? 'ERROR') : 'OK',
     sizeBucket(byteLength)
   ];
@@ -97,7 +88,7 @@ function invocationKey(name, args, classified, cwd) {
   const identity = {
     name,
     opClass: classified.opClass,
-    targetPath: normalizeTargetPath(name, classified.targetPath, cwd),
+    targetPath: normalizePath(classified.targetPath, cwd),
     byteLength: classified.byteLength,
     args: stableValue(args, cwd)
   };
@@ -109,7 +100,7 @@ export function classifyToolCall(name, args = {}, cwd = '') {
   let opClass = 'generic';
   let byteLength = 0;
 
-  if (name === 'write' || name === 'retry_failed_write') {
+  if (name === 'write') {
     opClass = 'write';
     targetPath = typeof args.file_path === 'string' ? args.file_path : '';
     if (typeof args.content === 'string') {
@@ -121,34 +112,15 @@ export function classifyToolCall(name, args = {}, cwd = '') {
     const newLen = typeof args.new_string === 'string' ? Buffer.byteLength(args.new_string, 'utf8') : 0;
     const oldLen = typeof args.old_string === 'string' ? Buffer.byteLength(args.old_string, 'utf8') : 0;
     byteLength = newLen + oldLen;
-  } else if (name === 'edit_batch') {
+  } else if (name === 'apply_patch') {
     opClass = 'edit';
-    const items = Array.isArray(args.edits) ? args.edits : [];
-    targetPath = Array.from(new Set(
-      items
-        .map(item => (typeof item?.file_path === 'string' ? normalizePath(item.file_path, cwd) : ''))
-        .filter(Boolean)
-    )).join(',');
-    byteLength = items.reduce((sum, item) => {
-      const newLen = typeof item?.new_string === 'string' ? Buffer.byteLength(item.new_string, 'utf8') : 0;
-      const oldLen = typeof item?.old_string === 'string' ? Buffer.byteLength(item.old_string, 'utf8') : 0;
-      return sum + newLen + oldLen;
-    }, 0);
+    if (typeof args.input === 'string') byteLength = Buffer.byteLength(args.input, 'utf8');
   } else if (name === 'read' || name === 'read_image') {
     opClass = 'read';
     targetPath = typeof args.file_path === 'string' ? args.file_path : '';
-  } else if (name === 'find_and_read') {
-    opClass = 'search';
-    targetPath = typeof args.path === 'string' ? args.path : '';
   } else if (name === 'glob' || name === 'grep') {
     opClass = 'search';
     targetPath = typeof args.path === 'string' ? args.path : '';
-  } else if (name === 'eval_python' || name === 'eval_node') {
-    opClass = 'eval';
-    targetPath = args.reset ? 'reset' : 'kernel';
-    if (typeof args.code === 'string') {
-      byteLength = Buffer.byteLength(args.code, 'utf8');
-    }
   } else if (name === 'bash') {
     opClass = 'shell';
     targetPath = typeof args.workdir === 'string' ? args.workdir : (cwd || '');
@@ -263,7 +235,7 @@ function analyzeShellCommand(cmd) {
   };
 }
 
-const MUTATING_OP_CLASSES = new Set(['write', 'edit', 'shell', 'eval']);
+const MUTATING_OP_CLASSES = new Set(['write', 'edit', 'shell']);
 
 /**
  * Core runtime policy manager managing state, fingerprinting, and pre-dispatch guards.
@@ -379,7 +351,7 @@ export class RuntimePolicyManager {
       ? `ERROR:${createHash('sha256').update(typeof errorMessage === 'string' ? errorMessage : '').digest('hex').slice(0, 16)}`
       : 'OK');
 
-    const normTarget = normalizeTargetPath(name, targetPath, state.cwd);
+    const normTarget = normalizePath(targetPath, state.cwd);
     const fp = computeFingerprint({
       name,
       targetPath: normTarget,
@@ -573,7 +545,7 @@ export class RuntimePolicyManager {
     const trackedFailure = state.invocationFailures.get(key);
     const priorRecord = trackedFailure?.record;
     if (priorRecord?.isError && trackedFailure.count >= this.config.noProgressLimit) {
-      const normTarget = normalizeTargetPath(name, targetPath, state.cwd);
+      const normTarget = normalizePath(targetPath, state.cwd);
       const candidateFingerprint = computeFingerprint({
         name,
         targetPath: normTarget,
@@ -646,14 +618,6 @@ export class RuntimePolicyManager {
   }
 }
 
-function safeGetService(ctx, key) {
-  try {
-    return ctx?.get ? ctx.get(key) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Apply the runtime policy plugin to the Cordis context.
  */
@@ -661,37 +625,8 @@ export function applyRuntimePolicy(ctx, rawConfig = {}) {
   const config = RuntimePolicyConfig(rawConfig);
   if (config.mode === 'off') return null;
 
-  const workingDirectory = safeGetService(ctx, 'workingDirectory');
-  const manager = new RuntimePolicyManager(config, workingDirectory);
-
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/start') {
-      if (!manager.workingDirectory) manager.workingDirectory = safeGetService(ctx, 'workingDirectory');
-      manager.onTurnStart(session, event.data.turn);
-    } else if (event.type === 'turn/end') {
-      manager.onTurnEnd(session);
-    } else if (event.type === 'step/start') {
-      manager.onStepStart(session, event.data.turn, event.data.step);
-    } else if (event.type === 'working-directory/change') {
-      manager.onCwdChange(session, event.data.cwd);
-    }
-  });
-
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!exec.agent) return next();
-    if (!manager.workingDirectory) manager.workingDirectory = safeGetService(ctx, 'workingDirectory');
-    const decision = manager.evaluatePreExecute(exec.agent.session, exec);
-    if (decision.kind === 'deny') {
-      return decision;
-    }
-    return next();
-  });
-
-  ctx.on('tools/result', (exec, result) => {
-    if (!exec.agent) return;
-    manager.recordExecution(exec.agent.session, exec, result);
-  });
-
+  const manager = new RuntimePolicyManager(config, service(ctx, 'workingDirectory'));
+  attachPolicies(ctx, manager, null);
   return manager;
 }
 

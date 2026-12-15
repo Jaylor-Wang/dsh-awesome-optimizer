@@ -147,7 +147,7 @@ export async function readFsContent(fsService, {
 
 /**
  * Unified preflight reader (`resolve` -> `stat` size gate -> bounded content read)
- * shared by `edit_batch` preflight and `editRecovery`.
+ * for native edit recovery.
  */
 export async function readFilePreflight({
   filePath,

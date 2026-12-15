@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CacheDiagnostics } from './cache-diagnostics.js';
 import z from '@deepseek-ai/schemastery';
-import { SOURCE as CONVERGENCE_SOURCE } from './convergence.js';
-import { RECOVERY_SOURCE } from './failure-recovery.js';
+import { CONVERGENCE_SOURCE } from './notice-source.js';
 export const TelemetryConfig = z.object({
   enabled: z.boolean().default(true),
   trackStreams: z.boolean().default(true),
@@ -140,10 +139,8 @@ export class AgentTelemetryManager {
       stepToolCounts: new Map(),
       assistantMessages: 0,
       toolCalls: 0,
-      ptcSubCalls: 0,
       failedToolCalls: 0,
       reminders: 0,
-      recoveryNotices: 0,
       turnOutcome: null,
       streamAttempts: [],
       prefixChanges: 0
@@ -191,8 +188,6 @@ export class AgentTelemetryManager {
       state.toolCalls++;
       const stepKey = state.currentStep || 1;
       state.stepToolCounts.set(stepKey, (state.stepToolCounts.get(stepKey) ?? 0) + 1);
-    } else if (event.type === 'tool/ptc-dispatch-start') {
-      state.ptcSubCalls++;
     } else if (event.type === 'tool/result') {
       if (event.data?.message?.isError || event.data?.isError) {
         state.failedToolCalls++;
@@ -200,7 +195,6 @@ export class AgentTelemetryManager {
     } else if (event.type === 'user/message') {
       const kind = event.data?.source?.kind;
       if (kind === CONVERGENCE_SOURCE) state.reminders++;
-      if (kind === RECOVERY_SOURCE) state.recoveryNotices++;
     } else if (event.type === 'turn/end') {
       state.endedAt = performance.now();
       state.turnOutcome = event.data?.reason?.kind ?? 'unknown';
@@ -288,13 +282,11 @@ export class AgentTelemetryManager {
         steps: 0,
         modelRequests: 0,
         toolCalls: 0,
-        ptcSubCalls: 0,
         toolBatches: 0,
         maxBatchSize: 0,
         parallelismRatio: 0,
         failedToolCalls: 0,
         reminders: 0,
-        recoveryNotices: 0,
         prefixChanges: 0,
         wallClockMs: 0,
         modelStreamMs: 0,
@@ -304,11 +296,8 @@ export class AgentTelemetryManager {
         turnOutcome: null,
         runtimePolicy: null,
         fileMutationPolicy: null,
-        failureRecovery: null,
         editRecovery: null,
-        compositeTools: null,
         readGuard: null,
-        contextCompaction: null,
         convergenceGuidance: null
       };
     }
@@ -355,13 +344,11 @@ export class AgentTelemetryManager {
       steps: state.steps,
       modelRequests,
       toolCalls: state.toolCalls,
-      ptcSubCalls: state.ptcSubCalls,
       toolBatches,
       maxBatchSize,
       parallelismRatio,
       failedToolCalls: state.failedToolCalls,
       reminders: state.reminders,
-      recoveryNotices: state.recoveryNotices,
       prefixChanges: state.prefixChanges,
       wallClockMs,
       modelStreamMs,
@@ -380,11 +367,8 @@ export class AgentTelemetryManager {
       turnOutcome: state.turnOutcome,
       runtimePolicy: this.#getService('runtimePolicy')?.getSummary(targetSession, state.turn) ?? null,
       fileMutationPolicy: this.#getService('fileMutationPolicy')?.getSummary(targetSession, state.turn) ?? null,
-      failureRecovery: this.#getService('failureRecovery')?.getStats(targetSession) ?? null,
       editRecovery: this.#getService('editRecovery')?.getStats(targetSession) ?? null,
-      compositeTools: this.#getService('compositeTools')?.getStats(targetSession) ?? null,
       readGuard: this.#getService('readGuard')?.getStats(targetSession) ?? null,
-      contextCompaction: this.#getService('contextCompaction')?.getStats() ?? null,
       convergenceGuidance: this.#getService('convergenceGuidance')?.getSummary(targetSession, state.turn) ?? null
     };
   }

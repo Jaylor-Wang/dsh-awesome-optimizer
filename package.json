@@ -1,7 +1,7 @@
 {
 	"name": "dsh-awesome-optimizer",
-	"version": "4.9.0",
-	"description": "Runtime policy guards, composite batch tooling, persistent Python & Node eval daemons, soft convergence guidance, reactive custom prompt engine, and A/B telemetry plugin for the official DeepSeek Harness (dsh) agent loop.",
+	"version": "5.0.0",
+	"description": "Runtime guards, prompt customization, read and edit assistance, convergence guidance and cache telemetry for DeepSeek Harness without custom tools.",
 	"type": "module",
 	"main": "src/index.js",
 	"types": "src/index.d.ts",
@@ -18,10 +18,6 @@
 			"types": "./src/file-mutation-policy.d.ts",
 			"default": "./src/file-mutation-policy.js"
 		},
-		"./recovery": {
-			"types": "./src/failure-recovery.d.ts",
-			"default": "./src/failure-recovery.js"
-		},
 		"./edit-recovery": {
 			"types": "./src/edit-recovery.d.ts",
 			"default": "./src/edit-recovery.js"
@@ -29,18 +25,6 @@
 		"./read-guard": {
 			"types": "./src/read-guard.d.ts",
 			"default": "./src/read-guard.js"
-		},
-		"./context-compaction": {
-			"types": "./src/context-compaction.d.ts",
-			"default": "./src/context-compaction.js"
-		},
-		"./composite-tools": {
-			"types": "./src/composite-tools.d.ts",
-			"default": "./src/composite-tools.js"
-		},
-		"./persistent-eval": {
-			"types": "./src/persistent-eval/index.d.ts",
-			"default": "./src/persistent-eval/index.js"
 		},
 		"./convergence": {
 			"types": "./src/convergence.d.ts",
@@ -63,7 +47,6 @@
 		"locale/*.json",
 		"scripts/setup-local.mjs",
 		"scripts/typecheck.mjs",
-		"scripts/benchmark.mjs",
 		"scripts/benchmark-outline.mjs",
 		"test",
 		"tsconfig.json",
@@ -86,7 +69,6 @@
 		"setup:local": "node scripts/setup-local.mjs",
 		"test": "node --test --test-concurrency=1 --test-timeout=10000 test/*.test.js",
 		"typecheck": "node scripts/typecheck.mjs",
-		"benchmark": "node scripts/benchmark.mjs",
 		"benchmark:outline": "node scripts/benchmark-outline.mjs"
 	},
 	"author": "Jaylor-Wang",
@@ -108,12 +90,11 @@
 		"runtime-policy",
 		"convergence",
 		"telemetry",
-		"composite-tools"
+		"cache-diagnostics"
 	],
 	"peerDependencies": {
 		"@deepseek-ai/cordis": "^4.2.0",
 		"@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
-		"@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
 		"@deepseek-ai/schemastery": "^3.20.0"
 	},
 	"devDependencies": {
@@ -124,6 +105,7 @@
 		"@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
 		"@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
 		"@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+		"@deepseek-ai/dsh-tools": "0.3.0-rc.1",
 		"typescript": "^5.9.3"
 	}
 }

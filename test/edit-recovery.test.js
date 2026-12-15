@@ -248,62 +248,6 @@ test('editRecovery never leaks file content on permission, sandbox, ENOENT, or r
   }
 });
 
-test('editRecovery enriches both edit_batch sub-dispatch failures and edit_batch pre-flight failures', async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-edit-batch-rec-'));
-  const singleFile = path.join(tempDir, 'single.ts');
-  const multiFile = path.join(tempDir, 'multi.ts');
-  fs.writeFileSync(singleFile, 'line1\nexport const port = 3000;\nline3\n', 'utf8');
-  fs.writeFileSync(multiFile, 'stepOne();\nconst mode = "production";\nstepThree();\n', 'utf8');
-
-  const host = await createTestRuntime({
-    editHandler(args) {
-      const raw = fs.readFileSync(args.file_path, 'utf8');
-      if (!raw.includes(args.old_string)) {
-        throw new Error('old_string not found');
-      }
-      fs.writeFileSync(args.file_path, raw.replace(args.old_string, args.new_string), 'utf8');
-      return `Edited ${args.file_path}`;
-    },
-    configureTools(ctx) {
-      ctx.get('fs').readFile = async filePath => fs.readFileSync(filePath, 'utf8');
-    },
-    script: [
-      [call('eb-mix', 'edit_batch', {
-        edits: [
-          // Single edit on singleFile -> dispatched via pipeline -> enriched by tools/post-execute
-          { file_path: singleFile, old_string: 'export const port = 8080;', new_string: 'export const port = 9000;' },
-          // Multi edit on multiFile -> hunk #2 fails during pre-flight -> enriched by simulateEditsOnContent
-          { file_path: multiFile, old_string: 'stepOne();', new_string: 'stepOneUpdated();' },
-          { file_path: multiFile, old_string: 'const mode = "staging";', new_string: 'const mode = "dev";' }
-        ]
-      })],
-      [{ type: 'text', text: 'Received line-numbered hints for both paths.' }]
-    ]
-  });
-
-  try {
-    await host.run('Test edit_batch recovery hints');
-    const results = host.events.filter(e => e.type === 'tool/result');
-    assert.equal(results.length, 1);
-    assert.equal(results[0].data.message.isError, true);
-
-    const output = results[0].data.message.content.map(b => b.text).join('\n');
-    // Sub-dispatch enriched via tools/post-execute
-    assert.match(output, /2 \| export const port = 3000;/);
-    // Pre-flight enriched against simulated content (the earlier same-file edit was simulated).
-    assert.match(output, /Skipped edit #2: pre-flight blocked this file at edit #3/);
-    assert.equal(output.match(/Pre-flight failed at edit #3/g)?.length, 1);
-    assert.match(output, /after simulating earlier edits in this batch/);
-    assert.match(output, /1 \| stepOneUpdated\(\);/);
-    assert.match(output, /2 \| const mode = "production";/);
-    // Neither file was modified on disk
-    assert.equal(fs.readFileSync(multiFile, 'utf8'), 'stepOne();\nconst mode = "production";\nstepThree();\n');
-  } finally {
-    await host.dispose();
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-});
-
 test('editRecovery supports ctx.fs.readFile and skips oversized files cleanly', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-edit-rec-fs-'));
   const bigFile = path.join(tempDir, 'huge.log');

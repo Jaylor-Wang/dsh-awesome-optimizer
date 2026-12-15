@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -6,6 +7,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+test('standalone telemetry imports and mounts without any DSH runtime packages', () => {
+  const loader = `export async function resolve(name, context, next) {
+    if (name.startsWith('@deepseek-ai/dsh-')) throw Error('unexpected DSH dependency: ' + name);
+    return next(name, context);
+  }`;
+  const source = `
+    import { register } from 'node:module';
+    register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(loader))});
+    const telemetry = await import('dsh-awesome-optimizer/telemetry');
+    const hooks = new Set();
+    const manager = telemetry.applyTelemetry({ on: name => hooks.add(name) });
+    if (!manager || !hooks.has('llm/stream')) throw Error('telemetry failed to mount');
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '--eval', source], { cwd: root });
+});
 
 function stripCommentsAndAugmentations(source) {
   let clean = source
@@ -84,5 +101,7 @@ test('package.json subpath exports stay in exact parity with .d.ts value declara
     checked.push(subpath);
   }
 
-  assert.ok(checked.length >= 12, `Expected at least 12 typed export subpaths, checked ${checked.length}`);
+  assert.deepEqual(checked.sort(), ['.', './convergence', './custom-prompt', './edit-recovery',
+    './mutation-policy', './policy', './read-guard', './telemetry']);
+  assert.ok(!('@deepseek-ai/dsh-tools' in pkg.peerDependencies));
 });

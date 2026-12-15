@@ -17,11 +17,8 @@ export const READ_GUARD_SOURCE = 'optimizer-read-guard';
 const INVALIDATING_TOOLS = new Set([
   'write',
   'edit',
-  'edit_batch',
-  'retry_failed_write',
-  'bash',
-  'eval_node',
-  'eval_python'
+  'apply_patch',
+  'bash'
 ]);
 
 export const ReadGuardConfig = z.object({
@@ -240,7 +237,7 @@ export function applyReadGuard(ctx, rawConfig = {}) {
     const decision = await next();
     const session = exec.agent?.session;
     if (disposed || (session && disposedSessions.has(session))) return decision;
-    // Invalidate conservatively even for failed/partially successful composite mutations.
+    // Invalidate even after a potentially partial native mutation.
     if (INVALIDATING_TOOLS.has(exec?.name)) {
       if (clearCaches(session)) {
         const stats = statsFor(session);

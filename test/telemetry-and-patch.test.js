@@ -5,11 +5,37 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createTestRuntime, call } from './support/runtime.js';
-import { compareTurnSummaries } from '../src/index.js';
+import { apply, compareTurnSummaries } from '../src/index.js';
 import { AgentTelemetryManager } from '../src/telemetry.js';
 import { OutlineCache } from '../src/outline-cache.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('bundle shares policy hooks without touching the tool registry or compaction service', async () => {
+  const hooks = new Map();
+  const services = new Map();
+  const tools = Object.freeze({ get: () => undefined, getAll: () => [] });
+  const ctx = {
+    tools,
+    get(key) { return key === 'tools' ? tools : services.get(key); },
+    provide(key, value) { services.set(key, value); },
+    on(name, fn) { assert.ok(!hooks.has(name), `duplicate ${name}`); hooks.set(name, fn); }
+  };
+  apply(ctx, {
+    readGuard: { enabled: false }, editRecovery: { enabled: false }, customPrompt: { enabled: false },
+    convergence: { enabled: false }, telemetry: { enabled: false }
+  });
+  assert.deepEqual([...hooks.keys()].sort(), ['session/event', 'tools/pre-execute', 'tools/result']);
+  const session = {};
+  hooks.get('session/event')(session, { type: 'turn/start', data: { turn: 1 } });
+  const exec = { agent: { session }, name: 'edit', arguments: { file_path: 'file.txt' } };
+  let calls = 0;
+  await hooks.get('tools/pre-execute')(exec, () => { calls++; });
+  hooks.get('tools/result')(exec, { isError: false });
+  assert.equal(calls, 1);
+  assert.equal(services.get('runtimePolicy').getSummary(session).edits, 1);
+  assert.equal(services.get('fileMutationPolicy').getSummary(session).editsCount, 1);
+});
 
 test('agentTelemetry tracks parallel tool batches, token usage, prefix stability, and A/B deltas', async () => {
   let callbackSummary = null;
@@ -58,7 +84,6 @@ test('agentTelemetry tracks parallel tool batches, token usage, prefix stability
     assert.deepEqual(callbackSummary.readGuard, summary.readGuard);
     assert.equal(summary.readGuard.outlineCacheHitRate, null);
     assert.deepEqual(summary.editRecovery, host.editRecovery.getStats(host.agent.session));
-    assert.deepEqual(summary.contextCompaction, host.ctx.get('contextCompaction').getStats());
     assert.deepEqual(summary.convergenceGuidance, host.ctx.get('convergenceGuidance').getSummary(host.agent.session, summary.turn));
 
     const sequentialBaseline = {
@@ -94,7 +119,6 @@ test('official loop reports detached cache summaries across turns and releases t
   const host = await createTestRuntime({
     files: { 'source.ts': source },
     optimizerConfig: {
-      persistentEval: { enabled: false },
       telemetry: { onTurnSummary(summary) { summaries.push(summary); } }
     },
     configureTools(ctx) {
@@ -139,7 +163,6 @@ test('telemetry exposes null readGuard summaries when no session or guard is ava
   const empty = manager.getSummary();
   assert.equal(empty.readGuard, null);
   assert.equal(empty.editRecovery, null);
-  assert.equal(empty.contextCompaction, null);
   assert.equal(empty.convergenceGuidance, null);
   const session = { id: 'weak-ref-session' };
   manager.onSessionEvent(session, { type: 'turn/start', data: { turn: 1 } });
@@ -147,7 +170,6 @@ test('telemetry exposes null readGuard summaries when no session or guard is ava
   const active = manager.getSummary(session);
   assert.equal(active.readGuard, null);
   assert.equal(active.editRecovery, null);
-  assert.equal(active.contextCompaction, null);
   assert.equal(active.convergenceGuidance, null);
 });
 
@@ -275,7 +297,7 @@ test('cordis.patch.yml and source files preserve official loop ownership and nev
   const patchText = fs.readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.doesNotMatch(patchText, /disabled:\s*true/);
   assert.match(patchText, /name:\s*dsh-awesome-optimizer/);
-  assert.match(patchText, /persistentEval:\s*\n\s*enabled:\s*true/);
+  assert.doesNotMatch(patchText, /persistentEval|contextCompaction|compositeTools|recoverFailedWrites/);
 
   const srcDir = path.join(root, 'src');
   for (const entry of fs.readdirSync(srcDir)) {
@@ -321,9 +343,6 @@ test('agentTelemetry.getSummary tolerates throwing ctx.get lookups without break
       if (key === 'readGuard' || key === 'runtimePolicy') {
         throw new Error(`service ${key} unavailable`);
       }
-      if (key === 'contextCompaction') {
-        return { getStats: () => ({ pressureAttempts: 2, pressureCompactions: 1, overflowAttempts: 0, overflowCompactions: 0, failures: 0 }) };
-      }
       return undefined;
     }
   };
@@ -339,13 +358,7 @@ test('agentTelemetry.getSummary tolerates throwing ctx.get lookups without break
   const summary = manager.getSummary(session, 1);
   assert.equal(summary.runtimePolicy, null);
   assert.equal(summary.readGuard, null);
-  assert.deepEqual(summary.contextCompaction, {
-    pressureAttempts: 2,
-    pressureCompactions: 1,
-    overflowAttempts: 0,
-    overflowCompactions: 0,
-    failures: 0
-  });
+  assert.equal('contextCompaction' in summary, false);
   assert.ok(receivedSummary);
   assert.equal(receivedSummary.turnOutcome, 'completed');
 });

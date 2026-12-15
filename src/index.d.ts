@@ -4,12 +4,9 @@ import type { RuntimePolicyOptions } from './runtime-policy.d.ts';
 import type { FileMutationPolicyOptions } from './file-mutation-policy.d.ts';
 import type { EditRecoveryOptions } from './edit-recovery.d.ts';
 import type { ReadGuardOptions } from './read-guard.d.ts';
-import type { CompositeToolsOptions } from './composite-tools.d.ts';
-import type { PersistentEvalOptions } from './persistent-eval/index.d.ts';
 import type { ConvergenceOptions, ConvergenceSignal } from './convergence.d.ts';
 import type { CustomPromptOptions } from './custom-prompt.d.ts';
 import type { TelemetryOptions } from './telemetry.d.ts';
-import type { ContextCompactionOptions } from './context-compaction.d.ts';
 
 export interface AgentOptimizerConfig {
   enabled?: boolean;
@@ -17,21 +14,16 @@ export interface AgentOptimizerConfig {
   policy?: RuntimePolicyOptions;
   fileMutationPolicy?: FileMutationPolicyOptions;
   mutationPolicy?: FileMutationPolicyOptions;
-  recoverFailedWrites?: boolean;
   editRecovery?: EditRecoveryOptions;
   readGuard?: ReadGuardOptions;
-  compositeTools?: CompositeToolsOptions;
-  persistentEval?: PersistentEvalOptions;
   convergence?: ConvergenceOptions;
   customPrompt?: CustomPromptOptions;
   telemetry?: TelemetryOptions;
-  contextCompaction?: ContextCompactionOptions;
 }
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'optimizer-convergence': { kind: 'optimizer-convergence'; form: 'notice'; summary: string; signal?: ConvergenceSignal };
-    'optimizer-write-recovery': { kind: 'optimizer-write-recovery'; form: 'notice'; summary: string; callId: string };
   }
 }
 
@@ -57,17 +49,6 @@ export {
   type FileMutationPolicySummary
 } from './file-mutation-policy.d.ts';
 export {
-  applyFailureRecovery,
-  FailureRecoveryConfig,
-  RecoveryRecord,
-  RECOVERY_SOURCE,
-  RETRY_TOOL,
-  PAIRING_ERROR,
-  type FailureRecoveryOptions,
-  type FailureRecoveryStats,
-  type FailureRecoveryService
-} from './failure-recovery.d.ts';
-export {
   EditRecoveryConfig,
   isEditMatchFailure,
   findBestEditMatch,
@@ -91,19 +72,6 @@ export {
   type ReadGuardService,
   type OutlineEntry
 } from './read-guard.d.ts';
-export {
-  applyCompositeTools,
-  CompositeToolsConfig,
-  FIND_AND_READ_TOOL,
-  EDIT_BATCH_TOOL,
-  parseGrepOutput,
-  mergeMatchWindows,
-  type CompositeToolsOptions,
-  type CompositeToolsStats,
-  type CompositeToolsService,
-  type ParsedGrepMatch,
-  type MergedMatchWindow
-} from './composite-tools.d.ts';
 export {
   applyConvergence,
   ConvergenceConfig,
@@ -141,25 +109,6 @@ export {
   type TurnTelemetrySummary,
   type TurnComparisonDelta
 } from './telemetry.d.ts';
-export {
-  applyContextCompaction,
-  ContextCompactionConfig,
-  type ContextCompactionOptions,
-  type ContextCompactionStats,
-  type ContextCompactionService
-} from './context-compaction.d.ts';
-export {
-  EVAL_PYTHON_TOOL,
-  EVAL_NODE_TOOL,
-  formatEvalOutput,
-  applyPersistentEval,
-  PersistentEvalConfig,
-  type PersistentEvalOptions,
-  type PersistentEvalResponse,
-  type PersistentEvalService,
-  StdioWorkerRunner,
-  DaemonPool
-} from './persistent-eval/index.d.ts';
 
 declare const plugin: { name: typeof name; inject: typeof inject; Config: typeof Config; apply: typeof apply };
 export default plugin;

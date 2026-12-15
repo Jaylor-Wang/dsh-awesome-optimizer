@@ -1,35 +1,27 @@
 import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { getStepTool, observeStepTools } from './step-tool-admission.js';
+import { CONVERGENCE_SOURCE as SOURCE } from './notice-source.js';
 
 export const name = 'agent-optimizer-convergence';
-export const inject = ['systemPrompt', 'tools'];
-export const SOURCE = 'optimizer-convergence';
+export const inject = ['systemPrompt'];
+export { SOURCE };
 
 const SERIAL_READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep']);
-const READ_ONLY_TOOLS = new Set(['read', 'read_image', 'glob', 'grep', 'find_and_read', 'skill']);
+const READ_ONLY_TOOLS = new Set([...SERIAL_READ_TOOLS, 'skill']);
 
-function readSearchGuidance({ hasRead, hasGrep, hasFindAndRead }) {
+function readSearchGuidance({ hasRead, hasGrep }) {
   const routing = [];
   if (hasRead) routing.push('Batch independent read calls for known ranges.');
   if (hasGrep) routing.push('Use grep for broad searches or when you only need locations.');
-  if (hasRead && hasGrep && hasFindAndRead) {
-    routing.push('Use find_and_read with context for narrow searches that need surrounding code.');
-  }
   return routing.length ? routing.join(' ') : 'Batch independent checks where possible.';
 }
 
-export function buildGuidance({ hasFindAndRead = true, hasEditBatch = true, hasRead = true, hasGrep = true } = {}) {
+export function buildGuidance({ hasRead = true, hasGrep = true } = {}) {
   return [
     "Work toward the user's completion criteria with as few model round trips as practical.",
-    `${readSearchGuidance({ hasRead, hasGrep, hasFindAndRead })} Keep dependent inspections and retries sequential.`,
-    'Chain dependent shell steps with &&. Run long tests or builds separately when they need their own timeouts or logs.',
-    'Before emitting a large payload or calculation, produce deliverables or reusable scripts to disk using native write and execute by file path. NEVER embed complete files, calculations, or large scripts in shell arguments (node -e, python -c, pwsh -Command).',
-    hasEditBatch
-      ? 'For localized revisions on existing files, reuse context already in the conversation and prefer native edit (or edit_batch for multi-file/multi-location revisions) with an unambiguous match over rewriting the entire file.'
-      : 'For localized revisions on existing files, reuse context already in the conversation and prefer native edit with an unambiguous match over rewriting the entire file.',
-    'After receiving tool results, make the next complete useful decision without repeating equivalent searches or checks unless new evidence justifies them.',
-    'This efficiency guidance NEVER overrides the user, correctness, permission checks, required verification, or cancellation.'
+    `Use only available tools. ${readSearchGuidance({ hasRead, hasGrep })} Keep dependent steps sequential.`,
+    'Prefer native edit or apply_patch for targeted changes. Run large scripts from files, not inline.',
+    'Avoid redundant checks without skipping verification or permission checks.'
   ].join('\n');
 }
 
@@ -49,22 +41,6 @@ export const ConvergenceConfig = z.object({
   maxRemindersPerTurn: z.number().step(1).min(1).max(100).default(4),
   softStepBudget: z.number().step(1).min(1).max(10000)
 });
-
-function hasTool(ctx, toolName, agent, toolSet) {
-  try {
-    const tools = ctx?.tools;
-    if (!tools?.get || getStepTool(tools, toolName, agent, toolSet) === undefined) return false;
-    if (toolName === 'find_and_read') {
-      return getStepTool(tools, 'grep', agent, toolSet) !== undefined;
-    }
-    if (toolName === 'edit_batch') {
-      return getStepTool(tools, 'edit', agent, toolSet) !== undefined;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function createTurnState(turn, startSeq) {
   return {
@@ -177,7 +153,7 @@ function isHealthyHighParallel(state, stallStepsThreshold) {
   return avg >= 2;
 }
 
-function evaluateReminder(state, currentStep, config, ctx, agent, toolSet) {
+function evaluateReminder(state, currentStep, config) {
   if (config.mode === 'periodic') {
     const interval = config.stepInterval ?? 8;
     const nextDueStep = state.lastReminderStep > 0 ? state.lastReminderStep + interval : interval;
@@ -196,14 +172,9 @@ function evaluateReminder(state, currentStep, config, ctx, agent, toolSet) {
   }
 
   if (state.consecutiveSerialReads >= config.serialReadThreshold) {
-    const routing = readSearchGuidance({
-      hasRead: Boolean(toolSet) && hasTool(ctx, 'read', agent, toolSet),
-      hasGrep: Boolean(toolSet) && hasTool(ctx, 'grep', agent, toolSet),
-      hasFindAndRead: Boolean(toolSet) && hasTool(ctx, 'find_and_read', agent, toolSet)
-    });
     return {
       signal: 'serial-exploration',
-      text: `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] ${routing} Conclude only if criteria and verification are met.`,
+      text: `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] Batch independent checks where possible. Conclude only if criteria and verification are met.`,
       summary: 'Batch independent reads instead of serial single-tool exploration.'
     };
   }
@@ -236,7 +207,6 @@ export function applyConvergence(ctx, raw = {}) {
   if (!config.enabled) return null;
 
   const states = new WeakMap();
-  const getStepTools = observeStepTools(ctx);
   const stateFor = (session, turn) => {
     if (!session) return null;
     let state = states.get(session);
@@ -286,15 +256,7 @@ export function applyConvergence(ctx, raw = {}) {
     ctx.systemPrompt.section({
       name: 'optimizer:convergence',
       order: 650,
-      text: ({ scope, agent, toolSet } = {}) => {
-        const toolScope = scope ?? agent;
-        return buildGuidance({
-          hasFindAndRead: hasTool(ctx, 'find_and_read', toolScope, toolSet),
-          hasEditBatch: hasTool(ctx, 'edit_batch', toolScope, toolSet),
-          hasRead: hasTool(ctx, 'read', toolScope, toolSet),
-          hasGrep: hasTool(ctx, 'grep', toolScope, toolSet)
-        });
-      },
+      text: GUIDANCE,
       interpolate: false
     });
   }
@@ -351,7 +313,7 @@ export function applyConvergence(ctx, raw = {}) {
     if (state.stepHasError) return decision;
     if (decision.messages.length === 0 && (state.stepToolCount === 0 || state.stepConcluded)) return decision;
 
-    const evaluated = evaluateReminder(state, currentStep, config, ctx, agent, getStepTools(agent, signal));
+    const evaluated = evaluateReminder(state, currentStep, config);
     if (!evaluated) return decision;
 
     const reminder = createUserMessage({

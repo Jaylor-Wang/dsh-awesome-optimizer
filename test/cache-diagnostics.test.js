@@ -1,10 +1,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { applyTelemetry } from '../src/telemetry.js';
 import { CacheDiagnostics } from '../src/cache-diagnostics.js';
+
+function rotationFixture(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'optimizer-rotation-'));
+  t.after(() => {
+    assert.equal(path.dirname(path.resolve(dir)), path.resolve(os.tmpdir()));
+    assert.match(path.basename(dir), /^optimizer-rotation-/);
+    rmSync(dir, { recursive: true });
+  });
+  return path.join(dir, 'cache.jsonl');
+}
+
+test('diagnostics rotate in enqueue order at the UTF-8 byte limit and keep just one archive', async t => {
+  const file = rotationFixture(t);
+  const bytes = Buffer.byteLength(JSON.stringify({ time: new Date().toISOString(), value: '中1' }) + '\n');
+  const observer = new CacheDiagnostics(file, { maxBytes: bytes * 2 });
+  for (let n = 1; n <= 6; n++) observer.emit({ value: `中${n}` });
+  await observer.dispose();
+  assert.equal(observer.stopped, false);
+  assert.equal(observer.queuedBytes, 0);
+  const values = f => readFileSync(f, 'utf8').trim().split('\n').map(line => JSON.parse(line).value);
+  assert.deepEqual(values(`${file}.1`), ['中3', '中4']);
+  assert.deepEqual(values(file), ['中5', '中6']);
+  assert.equal(statSync(file).size, bytes * 2);
+  assert.deepEqual(readdirSync(path.dirname(file)).sort(), ['cache.jsonl', 'cache.jsonl.1']);
+
+  const restarted = new CacheDiagnostics(file, { maxBytes: bytes * 2 });
+  restarted.emit({ value: '中7' });
+  await restarted.dispose();
+  assert.deepEqual(values(`${file}.1`), ['中5', '中6']);
+  assert.deepEqual(values(file), ['中7']);
+});
+
+test('rotation failure warns once and preserves the active log', async t => {
+  const file = rotationFixture(t);
+  const original = 'x'.repeat(100);
+  writeFileSync(file, original);
+  mkdirSync(`${file}.1`);
+  const warnings = [];
+  const observer = new CacheDiagnostics(file, { maxBytes: 100, onStop: reason => warnings.push(reason) });
+  observer.emit({ type: 'one' });
+  observer.emit({ type: 'two' });
+  await observer.dispose();
+  assert.deepEqual(warnings, ['rotation-failed']);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.equal(observer.queuedBytes, 0);
+});
 
 test('telemetry installs the opt-in observer and persists redacted JSON diagnostics', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimizer-cache-test-'));

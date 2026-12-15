@@ -220,56 +220,21 @@ test('runtimePolicy blocks playwright-cli commands using file: protocol', async 
   }
 });
 
-test('classifyToolCall classifies edit_batch, eval_python, and eval_node accurately', () => {
-  const eb = classifyToolCall('edit_batch', {
-    edits: [
-      { file_path: 'a.js', old_string: 'old1', new_string: 'new1' },
-      { file_path: 'b.js', old_string: 'old2', new_string: 'new22' }
-    ]
-  });
-  assert.equal(eb.opClass, 'edit');
-  assert.equal(eb.targetPath, 'a.js,b.js');
-  assert.equal(eb.byteLength, 17);
-
-  const ebWin = classifyToolCall('edit_batch', {
-    edits: [
-      { file_path: '.\\A.js', old_string: 'old1', new_string: 'new1' },
-      { file_path: 'E:\\Workspace\\Repo\\a.js', old_string: 'old1', new_string: 'new1' },
-      { file_path: 'sub\\..\\B.js', old_string: 'old2', new_string: 'new2' }
-    ]
-  }, 'E:\\Workspace\\Repo');
-  assert.equal(ebWin.targetPath, 'e:/workspace/repo/a.js,e:/workspace/repo/b.js');
-
-  const ep = classifyToolCall('eval_python', { code: 'print(123)' });
-  assert.equal(ep.opClass, 'eval');
-  assert.equal(ep.targetPath, 'kernel');
-  assert.equal(ep.byteLength, 10);
-
-  const en = classifyToolCall('eval_node', { code: '1+1', reset: true });
-  assert.equal(en.opClass, 'eval');
-  assert.equal(en.targetPath, 'reset');
-  assert.equal(en.byteLength, 3);
+test('classifyToolCall counts native patches as edit progress in UTF-8 bytes', () => {
+  const patch = classifyToolCall('apply_patch', { input: '修改' });
+  assert.equal(patch.opClass, 'edit');
+  assert.equal(patch.byteLength, 6);
 });
 
-test('runtimePolicy isolates nested find_and_read sub-calls and guards flagged inline scripts without false positives in quotes', async () => {
+test('runtimePolicy guards flagged inline scripts without false positives in quotes', async () => {
   const flaggedInline = `pwsh -NoProfile -Command "${'Write-Output 1; '.repeat(40)}"`;
   const safeCommit = 'git commit -m "docs: node -e \'x\' and cat << EOF and playwright-cli open file:///tmp/a.html"';
 
   const host = await createTestRuntime({
-    files: {
-      'ok.txt': 'hello target\nline2'
-    },
-    grepHandler() {
-      // Emit multiple non-existent paths to simulate failing nested read sub-calls
-      return 'Found 3 matches\n\nmissing1.txt\nLine 1: target\n\nmissing2.txt\nLine 1: target\n\nok.txt\nLine 1: hello target';
-    },
     optimizerConfig: {
       runtimePolicy: { mode: 'enforce', noProgressLimit: 2, maxInlineScriptBytes: 512 }
     },
     script: [
-      [call('fr1', 'find_and_read', {
-        patterns: ['target']
-      })],
       [call('b_inline', 'bash', { command: flaggedInline })],
       [call('b_commit', 'bash', { command: safeCommit })],
       [{ type: 'text', text: 'Finished safely.' }]

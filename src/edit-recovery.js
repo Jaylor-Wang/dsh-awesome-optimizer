@@ -482,7 +482,7 @@ async function readTargetForRecovery(filePath, cwd, fsService, signal, maxInspec
 }
 
 /**
- * Mount `tools/post-execute` enrichment so failed `edit` (and `edit_batch` sub-call)
+ * Mount `tools/post-execute` enrichment so failed native `edit`
  * invocations automatically return numbered nearby context without an extra `read` turn.
  */
 export function applyEditRecovery(ctx, rawConfig = {}) {

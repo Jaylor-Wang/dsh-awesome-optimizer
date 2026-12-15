@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTestRuntime, call } from './support/runtime.js';
-import { applyConvergence, buildGuidance, CONVERGENCE_SOURCE, PAIRING_ERROR, REMINDER } from '../src/index.js';
+import { applyConvergence, buildGuidance, CONVERGENCE_SOURCE, REMINDER } from '../src/index.js';
 
 function findConvergenceEvents(events) {
   return events.filter(e => e.type === 'user/message' && e.data.source?.kind === CONVERGENCE_SOURCE);
@@ -32,7 +32,7 @@ function firstRequestText(requests) {
     .join('\n');
 }
 
-test('adaptive convergence detects consecutive single-tool serial reads, enforces cooldown, and adapts to admitted tools', async () => {
+test('adaptive convergence detects serial reads and enforces cooldown', async () => {
   const files = { 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c', 'd.txt': 'd' };
   const host = await createTestRuntime({
     files,
@@ -72,8 +72,7 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
     const prompt = firstRequestText(host.requests);
     assert.match(prompt, /Batch independent read calls for known ranges\./);
     assert.match(prompt, /Use grep for broad searches or when you only need locations\./);
-    assert.match(prompt, /Use find_and_read with context for narrow searches that need surrounding code\./);
-    assert.match(prompt, /edit_batch/);
+    assert.match(prompt, /native edit or apply_patch/);
     assert.doesNotMatch(prompt, /npm publish/);
 
     const reminders = findConvergenceEvents(host.events);
@@ -81,9 +80,7 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
     assert.deepEqual(findReminderTriggerSteps(host.requests), [4, 7]);
     assert.equal(reminders[0].data.source.signal, 'serial-exploration');
     const text = reminders[0].data.content[0].text;
-    assert.match(text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent read calls for known ranges\./);
-    assert.match(text, /Use grep for broad searches or when you only need locations\./);
-    assert.match(text, /Use find_and_read with context for narrow searches that need surrounding code\./);
+    assert.ok(text.startsWith('[Step 4: 3 consecutive single-tool reads] Batch independent checks'));
     assert.match(text, /Conclude only if criteria and verification are met\./);
     assert.match(reminders[1].data.content[0].text, /^\[Step 7: 6 consecutive single-tool reads\]/);
 
@@ -102,55 +99,18 @@ test('adaptive convergence detects consecutive single-tool serial reads, enforce
   } finally {
     await host.dispose();
   }
-
-  // Without compositeTools, both static guidance and serial reminder omit find_and_read / edit_batch
-  const hostNoComposite = await createTestRuntime({
-    files,
-    optimizerConfig: {
-      customPrompt: { enabled: false },
-      compositeTools: { enabled: false },
-      convergence: {
-        enabled: true,
-        injectGuidance: true,
-        serialReadThreshold: 3,
-        cooldownSteps: 4
-      }
-    },
-    script: [
-      [call('n1', 'read', { file_path: 'a.txt' })],
-      [call('n2', 'read', { file_path: 'b.txt' })],
-      [call('n3', 'read', { file_path: 'c.txt' })],
-      [{ type: 'text', text: 'Done without composite tools.' }]
-    ]
-  });
-
-  try {
-    await hostNoComposite.run('Read without composite tools');
-    assert.equal(hostNoComposite.errors.length, 0);
-    const prompt = firstRequestText(hostNoComposite.requests);
-    assert.doesNotMatch(prompt, /find_and_read/);
-    assert.doesNotMatch(prompt, /edit_batch/);
-
-    const reminders = findConvergenceEvents(hostNoComposite.events);
-    assert.equal(reminders.length, 1);
-    assert.doesNotMatch(reminders[0].data.content[0].text, /find_and_read/);
-    assert.match(reminders[0].data.content[0].text, /^\[Step 4: 3 consecutive single-tool reads\] Batch independent read calls for known ranges\./);
-    assert.match(reminders[0].data.content[0].text, /Use grep for broad searches or when you only need locations\./);
-  } finally {
-    await hostNoComposite.dispose();
-  }
 });
 
-test('convergence guidance requires both native tools before recommending composite context', () => {
-  const readOnly = buildGuidance({ hasGrep: false, hasFindAndRead: true });
+test('guidance allows native read and grep hints to be disabled', () => {
+  const readOnly = buildGuidance({ hasGrep: false });
   assert.match(readOnly, /Batch independent read calls for known ranges/);
   assert.doesNotMatch(readOnly, /Use grep|find_and_read/);
-  const grepOnly = buildGuidance({ hasRead: false, hasFindAndRead: true });
+  const grepOnly = buildGuidance({ hasRead: false });
   assert.match(grepOnly, /Use grep for broad searches/);
   assert.doesNotMatch(grepOnly, /find_and_read|independent read calls/);
 });
 
-test('convergence system guidance follows step-level admission and composite dependencies', async () => {
+test('convergence never expands the host tool set', async () => {
   const host = await createTestRuntime({
     files: { 'a.txt': 'needle' },
     optimizerConfig: { customPrompt: { enabled: false } },
@@ -170,16 +130,15 @@ test('convergence system guidance follows step-level admission and composite dep
     assert.equal(host.requests.length, 2);
     const [initial, admitted] = host.requests.map(request => firstRequestText([request]));
     assert.match(initial, /Use grep for broad searches/);
-    assert.doesNotMatch(initial, /Batch independent read calls|Use find_and_read with context|or edit_batch for/);
-    assert.match(admitted, /Batch independent read calls/);
-    assert.match(admitted, /Use find_and_read with context/);
-    assert.match(admitted, /or edit_batch for/);
+    assert.match(admitted, /Use grep for broad searches/);
+    assert.ok(!host.requests[0].tools.some(t => ['read', 'edit'].includes(t.name)));
+    assert.ok(host.requests[1].tools.some(t => t.name === 'read'));
   } finally {
     await host.dispose();
   }
 });
 
-test('convergence runtime reminders use each step’s actual read and grep admission', async () => {
+test('runtime reminders stay tool-neutral when step restrictions change', async () => {
   const host = await createTestRuntime({
     files: { 'a.txt': 'needle' },
     optimizerConfig: { convergence: { injectGuidance: false, serialReadThreshold: 2, cooldownSteps: 1 } },
@@ -205,17 +164,16 @@ test('convergence runtime reminders use each step’s actual read and grep admis
     assert.equal(host.errors.length, 0);
     assert.deepEqual(findReminderTriggerSteps(host.requests), [3, 4]);
     const [grepOnly, both] = findConvergenceEvents(host.events).map(event => event.data.content[0].text);
-    assert.match(grepOnly, /Use grep/);
-    assert.doesNotMatch(grepOnly, /Batch independent read calls|find_and_read/);
-    assert.match(both, /Batch independent read calls/);
-    assert.match(both, /Use find_and_read with context/);
+    for (const notice of [grepOnly, both]) {
+      assert.match(notice, /Batch independent checks/);
+      assert.doesNotMatch(notice, /Use grep|independent read calls/);
+    }
   } finally {
     await host.dispose();
   }
 });
 
 test('adaptive convergence detects long-tail stall, stays silent on healthy active tasks, and stretches threshold for high-parallel audits', async () => {
-  // 1. Long-tail stall with non-parallel find_and_read (does not trip serial-exploration early)
   const files = {
     'src.js': 'export const alpha = 1;\nexport const beta = 2;\n'
   };
@@ -224,23 +182,19 @@ test('adaptive convergence detects long-tail stall, stays silent on healthy acti
     optimizerConfig: {
       convergence: {
         enabled: true,
-        serialReadThreshold: 3,
+        serialReadThreshold: 10,
         longTailStepThreshold: 6,
         stallStepsThreshold: 4,
         cooldownSteps: 4
       }
     },
     script: [
-      [call('f1', 'find_and_read', { pattern: 'alpha' })],
-      [call('f2', 'find_and_read', { pattern: 'beta' })],
-      [call('f3', 'find_and_read', { pattern: 'alpha' })],
-      [call('f4', 'find_and_read', { pattern: 'beta' })],
-      [call('f5', 'find_and_read', { pattern: 'alpha' })],
+      ...['alpha', 'beta', 'alpha', 'beta', 'alpha'].map((pattern, i) => [call('f' + i, 'grep', { pattern })]),
       // Step 6: >= longTailStepThreshold(6) and stepsWithoutProgress(5) >= stallStepsThreshold(4) -> long-tail-stall!
       [call('e1', 'edit', { file_path: 'src.js', old_string: 'alpha = 1', new_string: 'alpha = 9' })],
       // Step 7..9: edit reset stepsWithoutProgress -> silent
-      [call('f6', 'find_and_read', { pattern: 'alpha' })],
-      [call('f7', 'find_and_read', { pattern: 'beta' })],
+      [call('f6', 'grep', { pattern: 'alpha' })],
+      [call('f7', 'grep', { pattern: 'beta' })],
       [{ type: 'text', text: 'Updated after long-tail notice.' }]
     ]
   });
@@ -451,44 +405,7 @@ test('periodic convergence respects softStepBudget, suppresses only the step aft
   }
 });
 
-test('convergence ignores child sub-call failures inside composite tools and reconstructs full turn state from snapshotEvents()', async () => {
-  // Partial child grep failure inside find_and_read (top-level succeeds) must not set stepHasError
-  let grepCalls = 0;
-  const host = await createTestRuntime({
-    files: { 'app.js': 'export const ok = 1;\n' },
-    optimizerConfig: {
-      convergence: {
-        enabled: true,
-        mode: 'periodic',
-        stepInterval: 2,
-        maxRemindersPerTurn: 2
-      }
-    },
-    grepHandler(args) {
-      grepCalls++;
-      if (args.pattern === 'broken-subpattern') {
-        throw new Error('simulated child grep failure');
-      }
-      return 'app.js:1:export const ok = 1;';
-    },
-    script: [
-      [call('fr1', 'find_and_read', { patterns: ['ok', 'broken-subpattern'] })],
-      // Step 2: top-level find_and_read succeeded -> reminder must NOT be suppressed by child grep failure
-      [{ type: 'text', text: 'Finished despite child failure.' }]
-    ]
-  });
-
-  try {
-    await host.run('Search with partial child failure');
-    assert.equal(host.errors.length, 0);
-    assert.equal(grepCalls, 2);
-    const reminders = findConvergenceEvents(host.events);
-    assert.equal(reminders.length, 1);
-    assert.deepEqual(findReminderTriggerSteps(host.requests), [2]);
-  } finally {
-    await host.dispose();
-  }
-
+test('convergence reconstructs per-turn state from snapshotEvents()', () => {
   // Replay fidelity from snapshotEvents() across multiple turns (cross-turn isolated)
   const fakeCtx = { on() {} };
   const replayed = applyConvergence(fakeCtx, { enabled: true, serialReadThreshold: 3 });
@@ -539,53 +456,8 @@ test('convergence ignores child sub-call failures inside composite tools and rec
   assert.equal(turn1.consecutiveSerialReads, 2);
   assert.equal(turn1.stepsWithoutProgress, 2);
 
-  // buildGuidance trims tool references cleanly
-  const trimmed = buildGuidance({ hasFindAndRead: false, hasEditBatch: false });
+  const trimmed = buildGuidance();
   assert.doesNotMatch(trimmed, /find_and_read|edit_batch|npm publish/);
-});
-
-test('failureRecovery recovers a rejected large write once via retry_failed_write', async () => {
-  const largeText = 'L'.repeat(9000);
-  const host = await createTestRuntime({
-    script: [
-      [call('w-fail', 'write', {
-        file_path: 'output.txt',
-        content: largeText,
-        justification: 'Unpaired justification'
-      })],
-      [call('w-retry', 'retry_failed_write', { call_id: 'w-fail' })],
-      [{ type: 'text', text: 'Write recovered.' }]
-    ],
-    writeHandler(args, _exec, virtualFs) {
-      if (args.justification && !args.sandbox_permissions) {
-        throw new Error(PAIRING_ERROR);
-      }
-      virtualFs.set(args.file_path, args.content);
-      return 'Write succeeded';
-    }
-  });
-
-  try {
-    await host.run('Create output.txt');
-    assert.equal(host.errors.length, 0);
-    assert.equal(host.virtualFs.get('output.txt'), largeText);
-    const ordinaryTools = host.requests[0].tools;
-    const recoveryTools = host.requests[1].tools;
-    assert.ok(['find_and_read', 'edit_batch', 'eval_python', 'eval_node'].every(name =>
-      ordinaryTools.some(tool => tool.name === name)));
-    assert.deepEqual(recoveryTools.filter(tool => tool.name !== 'retry_failed_write'), ordinaryTools);
-    assert.equal(recoveryTools.filter(tool => tool.name === 'retry_failed_write').length, 1);
-    assert.deepEqual(host.requests[2].tools, ordinaryTools);
-    const notices = host.events.filter(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery');
-    assert.deepEqual(notices.map(event => event.data.source.callId), ['w-fail']);
-
-    const stats = host.failureRecovery.getStats(host.agent.session);
-    assert.equal(stats.attempted, 1);
-    assert.equal(stats.succeeded, 1);
-    assert.equal(stats.failed, 0);
-  } finally {
-    await host.dispose();
-  }
 });
 
 test('fileMutationPolicy blocks large full-file overwrites when mode is enforce and edit is available', async () => {
@@ -654,182 +526,7 @@ test('fileMutationPolicy blocks large full-file overwrites via ctx.fs backend ch
   }
 });
 
-test('failureRecovery preserves pending retry_failed_write across non-mutating eval_python calls', async () => {
-  const largeText = 'M'.repeat(9000);
-  const host = await createTestRuntime({
-    optimizerConfig: { persistentEval: { enabled: true } },
-    script: [
-      [call('w-fail', 'write', {
-        file_path: 'computed.txt',
-        content: largeText,
-        justification: 'Unpaired justification'
-      })],
-      [call('eval-check', 'eval_python', { code: '2 + 2' })],
-      [call('w-retry', 'retry_failed_write', { call_id: 'w-fail' })],
-      [{ type: 'text', text: 'Recovered after eval.' }]
-    ],
-    writeHandler(args, _exec, virtualFs) {
-      if (args.justification && !args.sandbox_permissions) {
-        throw new Error(PAIRING_ERROR);
-      }
-      virtualFs.set(args.file_path, args.content);
-      return 'Write succeeded';
-    }
-  });
-
-  try {
-    await host.run('Create computed.txt with intermediate eval');
-    assert.equal(host.errors.length, 0);
-    assert.equal(host.virtualFs.get('computed.txt'), largeText);
-    assert.deepEqual(host.requests.map(request => request.tools.some(tool => tool.name === 'retry_failed_write')),
-      [false, true, true, false]);
-
-    const stats = host.failureRecovery.getStats(host.agent.session);
-    assert.equal(stats.succeeded, 1);
-    assert.equal(stats.invalidated, 0);
-  } finally {
-    await host.dispose();
-  }
-});
-
-test('failureRecovery hides the retry and its notice after a tool restriction', async t => {
-  for (const deniedTool of ['write', 'retry_failed_write']) {
-    await t.test(deniedTool, async () => {
-      let recordedCallId;
-      const host = await createTestRuntime({
-        script: [
-          [call('w-fail', 'write', { file_path: 'output.txt', content: 'L'.repeat(9000), justification: 'Unpaired justification' })],
-          [{ type: 'text', text: 'Recovery unavailable.' }]
-        ],
-        writeHandler() {
-          throw new Error(PAIRING_ERROR);
-        },
-        configureTools(ctx, owner) {
-          ctx.on('session/event', (session, event) => {
-            if (session !== owner.agent?.session || event.type !== 'step/end' || event.data.step !== 1) return;
-            recordedCallId = owner.failureRecovery.getRecord(session)?.callId;
-            owner.agent.ctx.tools.restrict({ deny: [deniedTool] });
-          });
-        }
-      });
-
-      try {
-        await host.run('Create output.txt');
-        assert.equal(host.errors.length, 0);
-        assert.equal(recordedCallId, 'w-fail');
-        assert.equal(host.requests.length, 2);
-        assert.ok(host.requests[1].tools.every(tool => ![deniedTool, 'retry_failed_write'].includes(tool.name)));
-        assert.ok(!host.events.some(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery'));
-        assert.ok(!host.virtualFs.has('output.txt'));
-      } finally {
-        await host.dispose();
-      }
-    });
-  }
-});
-
-test('failureRecovery waits for the original conditional write to be admitted again', async () => {
-  const content = 'L'.repeat(9000);
-  const host = await createTestRuntime({
-    script: [
-      [call('w-fail', 'write', { file_path: 'output.txt', content, justification: 'Unpaired justification' })],
-      [call('r1', 'read', { file_path: 'README.md' })],
-      [call('w-retry', 'retry_failed_write', { call_id: 'w-fail' })],
-      [{ type: 'text', text: 'Recovered.' }]
-    ],
-    writeHandler(args, _exec, files) {
-      if (args.justification) throw new Error(PAIRING_ERROR);
-      files.set(args.file_path, args.content);
-      return 'Write succeeded.';
-    }
-  });
-  try {
-    let releaseWrite;
-    let step = 0;
-    host.ctx.on('session/event', (_session, event) => {
-      if (event.type !== 'step/end') return;
-      step = event.data.step;
-      if (step === 1) {
-        releaseWrite = host.agent.ctx.tools.restrict({ deny: ['write'] });
-      } else if (step === 2) {
-        releaseWrite?.();
-      }
-    });
-    await host.run('Create output.txt.');
-    assert.equal(host.errors.length, 0);
-    const advertised = name => host.requests.map(request => request.tools.some(tool => tool.name === name));
-    assert.deepEqual(advertised('write'), [true, false, true, true]);
-    assert.deepEqual(advertised('retry_failed_write'), [false, false, true, false]);
-    const notices = host.events.filter(event => event.type === 'user/message' && event.data.source?.kind === 'optimizer-write-recovery');
-    assert.equal(notices.length, 1);
-    assert.doesNotMatch(firstRequestText([host.requests[1]]), /To retry the same file path/);
-    assert.match(firstRequestText([host.requests[2]]), /To retry the same file path/);
-    assert.equal(host.virtualFs.get('output.txt'), content);
-    assert.equal(host.failureRecovery.getStats(host.agent.session).succeeded, 1);
-  } finally {
-    await host.dispose();
-  }
-});
-
-test('failureRecovery isolates in-flight candidates across concurrent sessions', async () => {
-  const { applyFailureRecovery, PAIRING_ERROR } = await import('../src/failure-recovery.js');
-  const listeners = new Map();
-  const writeDef = { name: 'write' };
-  const ctx = {
-    on(event, fn) {
-      if (!listeners.has(event)) listeners.set(event, []);
-      listeners.get(event).push(fn);
-    },
-    tools: {
-      register() {},
-      get: name => (name === 'write' ? writeDef : undefined),
-      getAll: () => [writeDef]
-    }
-  };
-  const service = applyFailureRecovery(ctx, { enabled: true });
-  const sessionA = { id: 'sess-a' };
-  const sessionB = { id: 'sess-b' };
-  const agentB = { session: sessionB };
-  const emitSession = (session, event) => {
-    for (const fn of listeners.get('session/event') ?? []) fn(session, event);
-  };
-
-  emitSession(sessionA, { type: 'turn/start', data: { turn: 1 } });
-  emitSession(sessionB, { type: 'turn/start', data: { turn: 1 } });
-
-  const execB = {
-    token: Symbol('exec-b'),
-    callId: 'write-b',
-    rootCallId: 'write-b',
-    parent: undefined,
-    name: 'write',
-    definition: writeDef,
-    agent: agentB,
-    signal: new AbortController().signal,
-    arguments: {
-      file_path: 'out.txt',
-      content: 'Z'.repeat(9000),
-      justification: 'Unpaired justification'
-    }
-  };
-  const errResult = { isError: true, error: { message: PAIRING_ERROR } };
-
-  for (const fn of listeners.get('tools/execute') ?? []) {
-    await fn(execB, async () => errResult);
-  }
-  // Session A finishes turn while Session B is between tools/execute and tools/result
-  emitSession(sessionA, { type: 'turn/end', data: { turn: 1 } });
-
-  for (const fn of listeners.get('tools/result') ?? []) {
-    fn(execB, errResult);
-  }
-
-  const recordB = service.getRecord(sessionB);
-  assert.ok(recordB, 'Session A turn/end must not clear Session B in-flight candidate');
-  assert.equal(recordB.callId, 'write-b');
-});
-
-test('fileMutationPolicy handles null stat, toolSet edit admission, and edit_batch/find_and_read without double-counting', async () => {
+test('file mutation policy handles null stat and respects edit restrictions', async () => {
   const { fileExists, FileMutationPolicyManager } = await import('../src/file-mutation-policy.js');
   const nullStatFs = {
     async resolve(filePath) { return { targetKey: filePath }; },
@@ -841,34 +538,9 @@ test('fileMutationPolicy handles null stat, toolSet edit admission, and edit_bat
   const session = { id: 'mutation-toolset' };
   manager.onTurnStart(session, 1);
 
-  // Direct edit_batch & find_and_read recording when leaf sub-calls were not emitted
-  manager.recordResult(session, {
-    token: Symbol('direct-batch'),
-    name: 'edit_batch',
-    arguments: { edits: [{ file_path: 'a.ts' }, { file_path: 'b.ts' }] }
-  }, { isError: false });
-  manager.recordResult(session, {
-    name: 'find_and_read',
-    arguments: { path: 'src' }
-  }, { isError: false });
-  let summary = manager.getSummary(session, 1);
-  assert.equal(summary.editsCount, 2);
-  assert.equal(summary.observedFiles, 3);
-
-  // Pipeline edit_batch where leaf 'edit' sub-calls already ran must NOT double-count
-  const batchToken = Symbol('pipeline-batch');
-  manager.recordResult(session, {
-    parent: batchToken,
-    name: 'edit',
-    arguments: { file_path: 'c.ts' }
-  }, { isError: false });
-  manager.recordResult(session, {
-    token: batchToken,
-    name: 'edit_batch',
-    arguments: { edits: [{ file_path: 'c.ts' }, { file_path: 'd.ts' }] }
-  }, { isError: false });
-  summary = manager.getSummary(session, 1);
-  assert.equal(summary.editsCount, 3);
+  manager.recordResult(session, { name: 'edit', arguments: { file_path: 'a.ts' } }, { isError: false });
+  manager.recordResult(session, { name: 'apply_patch', arguments: {} }, { isError: false });
+  assert.equal(manager.getSummary(session, 1).editsCount, 2);
 
   // Respect the model step's exact captured declaration when checking 'edit'.
   const toolsService = { get: name => ({ name }) };

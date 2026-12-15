@@ -213,10 +213,7 @@ test('detectPythonEnv safely detects and caches python or handles missing runtim
   const factsWithPy = formatEnvironmentFacts({ version: 'v22.0.0', platform: 'linux', arch: 'x64' }, () => py);
   assert.match(factsWithPy, /Node\.js v22\.0\.0, Python 3\.12\.2 \(python\) on linux \(x64\)\./);
   assert.match(factsWithPy, /remove temporary artifacts directly via bash \(rm -rf\)/);
-  assert.match(factsWithPy, /session working directory is synchronized before execution and exposed as CWD/);
-  assert.match(factsWithPy, /pathlib, difflib, csv/);
-  assert.match(factsWithPy, /when available; trusted local use only/);
-  assert.match(factsWithPy, /do not provide DSH sandbox isolation/);
+  assert.doesNotMatch(factsWithPy, /eval_python|eval_node|Persistent evaluation|pre-imports/);
 
   // 2. Mock missing python
   resetPythonCacheForTesting();

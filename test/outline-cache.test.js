@@ -70,15 +70,15 @@ test('cache cannot hide stat denial or survive local mutations', async () => {
   host.service.stat = async () => { throw new Error('EACCES'); };
   assert.doesNotMatch(await host.inspect(), /Remaining file outline/);
   host.service.stat = originalStat;
-  for (const name of ['edit', 'write', 'edit_batch', 'retry_failed_write', 'bash', 'eval_node', 'eval_python']) {
+  for (const name of ['edit', 'write', 'apply_patch', 'bash']) {
     await host.mutate(name);
     await host.inspect();
   }
-  assert.equal(host.reads(), 8);
+  assert.equal(host.reads(), 5);
   const stats = host.guard.getStats(host.session);
-  assert.equal(stats.outlineCacheLookups, 8);
-  assert.equal(stats.outlineCacheMisses, 8);
-  assert.equal(stats.outlineCacheInvalidations, 7);
+  assert.equal(stats.outlineCacheLookups, 5);
+  assert.equal(stats.outlineCacheMisses, 5);
+  assert.equal(stats.outlineCacheInvalidations, 4);
 });
 
 test('cache rejects a version race and invalidation during an in-flight read', async () => {
@@ -157,7 +157,7 @@ test('failed content reads count as misses and mutation counts exclude absent ca
   assert.equal(stats.outlineCacheLookups, 1);
   assert.equal(stats.outlineCacheMisses, 1);
   assert.equal(stats.outlineCacheBypasses, 0);
-  await host.mutate('edit'); await host.mutate('edit_batch');
+  await host.mutate('edit'); await host.mutate('apply_patch');
   assert.equal(host.guard.getStats(host.session).outlineCacheInvalidations, 1);
 });
 

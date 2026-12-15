@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 
 const scope = new AsyncLocalStorage();
@@ -196,15 +196,32 @@ export class CacheDiagnostics {
     try {
       const line = JSON.stringify({ time: new Date().toISOString(), ...record }) + '\n';
       const bytes = Buffer.byteLength(line);
-      if (this.bytes + bytes > this.maxBytes) { this.stop('file-size-limit'); return; }
+      if (bytes > this.maxBytes || (this.sink && this.bytes + bytes > this.maxBytes)) {
+        this.stop('file-size-limit');
+        return;
+      }
       if (!this.sink && this.queuedBytes + bytes > this.maxQueuedBytes) { this.stop('queue-size-limit'); return; }
-      this.bytes += bytes;
+      // Reserve space in enqueue order. Rotate in that same queue, after earlier appends drain.
+      const rotate = this.bytes + bytes > this.maxBytes;
+      this.bytes = rotate ? bytes : this.bytes + bytes;
       if (this.sink) this.sink(JSON.parse(line));
       else {
         this.queuedBytes += bytes;
         this.pending = this.pending.then(async () => {
           try {
-            if (!this.writeFailed) await this.writer(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
+            if (this.writeFailed) return;
+            if (rotate) {
+              try { await rename(this.filePath, `${this.filePath}.1`); }
+              catch (error) {
+                // An operator may have removed the active file since the last append.
+                if (error.code !== 'ENOENT') {
+                  this.writeFailed = true;
+                  this.stop('rotation-failed');
+                  return;
+                }
+              }
+            }
+            await this.writer(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
           } catch { this.writeFailed = true; this.stop('write-failed'); }
           finally { this.queuedBytes -= bytes; }
         });

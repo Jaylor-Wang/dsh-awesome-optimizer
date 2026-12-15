@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { normalizePath } from './runtime-policy.js';
+import { attachPolicies, service } from './policy-hooks.js';
 
 export const MUTATION_SOURCE = 'optimizer-file-mutation-policy';
 
@@ -57,7 +58,6 @@ export class FileMutationPolicyManager {
       knownExistingFiles: new Set(),
       createdFiles: new Set(),
       pendingCreates: new Map(),
-      recordedEditBatchParents: new Set(),
       largeWriteViolations: 0,
       largeWritesBlocked: 0,
       fullReplacementsAllowed: 0,
@@ -97,7 +97,6 @@ export class FileMutationPolicyManager {
   onTurnEnd(session) {
     const state = this.sessionStates.get(session);
     state?.pendingCreates.clear();
-    state?.recordedEditBatchParents.clear();
   }
 
   onCwdChange(session, newCwd) {
@@ -108,7 +107,6 @@ export class FileMutationPolicyManager {
     state.knownExistingFiles.clear();
     state.createdFiles.clear();
     state.pendingCreates.clear();
-    state.recordedEditBatchParents.clear();
   }
 
   async evaluateToolExecution(session, exec, toolsService, fsService = this.fsService) {
@@ -120,10 +118,6 @@ export class FileMutationPolicyManager {
 
     if (exec.parent !== undefined) {
       return { allowed: true, reason: 'nested-ptc-call' };
-    }
-
-    if (exec.name === 'retry_failed_write') {
-      return { allowed: true, reason: 'recovery-tool' };
     }
 
     if (exec.name !== 'write') {
@@ -154,7 +148,7 @@ export class FileMutationPolicyManager {
 
     if (toolsService && typeof toolsService.get === 'function') {
       const editTool = toolsService.get('edit', exec.agent);
-      const admittedEdit = editTool !== undefined && (exec.toolStep?.declares(editTool) ?? true);
+      const admittedEdit = editTool !== undefined && (exec.toolStep?.declares?.(editTool) ?? true);
       if (!admittedEdit) {
         return { allowed: true, reason: 'no-edit-available' };
       }
@@ -210,30 +204,12 @@ export class FileMutationPolicyManager {
       if (result && !result.isError && pendingPath) state.createdFiles.add(pendingPath);
     } else if (result?.isError) {
       return;
-    } else if (exec.name === 'edit') {
+    } else if (exec.name === 'edit' || exec.name === 'apply_patch') {
       state.editsCount++;
-      if (exec.parent !== undefined) {
-        state.recordedEditBatchParents.add(exec.parent);
-      }
       if (typeof args.file_path === 'string') {
         const filePath = normalizePath(args.file_path, state.cwd);
         state.observedFiles.add(filePath);
         state.knownExistingFiles.add(filePath);
-      }
-    } else if (exec.name === 'edit_batch') {
-      const alreadyRecorded = exec.token !== undefined && state.recordedEditBatchParents.delete(exec.token);
-      const items = Array.isArray(args.edits) ? args.edits : [];
-      if (!alreadyRecorded) {
-        let count = 0;
-        for (const item of items) {
-          if (typeof item?.file_path === 'string' && item.file_path.trim()) {
-            const filePath = normalizePath(item.file_path, state.cwd);
-            state.observedFiles.add(filePath);
-            state.knownExistingFiles.add(filePath);
-            count++;
-          }
-        }
-        state.editsCount += count;
       }
     } else if (['read', 'read_image'].includes(exec.name)) {
       if (typeof args.file_path === 'string') {
@@ -241,7 +217,7 @@ export class FileMutationPolicyManager {
         state.observedFiles.add(filePath);
         state.knownExistingFiles.add(filePath);
       }
-    } else if (['grep', 'glob', 'find_and_read'].includes(exec.name)) {
+    } else if (['grep', 'glob'].includes(exec.name)) {
       if (typeof args.path === 'string') {
         state.observedFiles.add(normalizePath(args.path, state.cwd));
       }
@@ -271,14 +247,6 @@ export class FileMutationPolicyManager {
   }
 }
 
-function safeGetService(ctx, key) {
-  try {
-    return ctx?.get ? ctx.get(key) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Apply file mutation policy to Cordis context.
  */
@@ -286,45 +254,8 @@ export function applyFileMutationPolicy(ctx, rawConfig = {}) {
   const config = FileMutationPolicyConfig(rawConfig);
   if (config.mode === 'off') return null;
 
-  const fsService = safeGetService(ctx, 'fs');
-  const workingDirectory = safeGetService(ctx, 'workingDirectory');
-  const manager = new FileMutationPolicyManager(config, fsService, workingDirectory);
-
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/start') {
-      manager.onTurnStart(session, event.data.turn);
-    } else if (event.type === 'turn/end') {
-      manager.onTurnEnd(session);
-    } else if (event.type === 'working-directory/change') {
-      manager.onCwdChange(session, event.data.cwd);
-    }
-  });
-
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!exec.agent) return next();
-    const effectiveWd = safeGetService(ctx, 'workingDirectory') ?? manager.workingDirectory;
-    if (effectiveWd && !manager.workingDirectory) manager.workingDirectory = effectiveWd;
-    const effectiveFs = safeGetService(ctx, 'fs') ?? manager.fsService;
-    const decision = await manager.evaluateToolExecution(exec.agent.session, exec, ctx.tools, effectiveFs);
-    if (!decision.allowed) {
-      return {
-        kind: 'deny',
-        reason: JSON.stringify({
-          code: decision.code,
-          reason: decision.reason,
-          nextAction: decision.nextAction,
-          retryable: decision.retryable
-        })
-      };
-    }
-    return next();
-  });
-
-  ctx.on('tools/result', (exec, result) => {
-    if (!exec.agent) return;
-    manager.recordResult(exec.agent.session, exec, result);
-  });
-
+  const manager = new FileMutationPolicyManager(config, service(ctx, 'fs'), service(ctx, 'workingDirectory'));
+  attachPolicies(ctx, null, manager);
   return manager;
 }
 

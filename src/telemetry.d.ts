@@ -2,17 +2,14 @@ import type { Context } from '@deepseek-ai/cordis';
 import type z from '@deepseek-ai/schemastery';
 import type { RuntimePolicySummary } from './runtime-policy.d.ts';
 import type { FileMutationPolicySummary } from './file-mutation-policy.d.ts';
-import type { FailureRecoveryStats } from './failure-recovery.d.ts';
 import type { EditRecoveryStats } from './edit-recovery.d.ts';
-import type { CompositeToolsStats } from './composite-tools.d.ts';
 import type { ReadGuardStats } from './read-guard.d.ts';
-import type { ContextCompactionStats } from './context-compaction.d.ts';
 import type { ConvergenceSummary } from './convergence.d.ts';
 
 export interface TelemetryOptions {
   enabled?: boolean;
   trackStreams?: boolean;
-  /** Opt-in HTTP diagnostics JSONL path; absolute, bounded to 8 MiB. */
+  /** Absolute HTTP diagnostics JSONL path; one active file and one .1 archive, 8 MiB each. */
   cacheDiagnosticsPath?: string;
   /** Called at turn end. The loop does not await it, and callback failures are ignored. */
   onTurnSummary?: (summary: TurnTelemetrySummary, session: unknown) => void;
@@ -23,13 +20,11 @@ export interface TurnTelemetrySummary {
   steps: number;
   modelRequests: number;
   toolCalls: number;
-  ptcSubCalls: number;
   toolBatches: number;
   maxBatchSize: number;
   parallelismRatio: number;
   failedToolCalls: number;
   reminders: number;
-  recoveryNotices: number;
   prefixChanges: number;
   wallClockMs: number;
   modelStreamMs: number;
@@ -52,11 +47,8 @@ export interface TurnTelemetrySummary {
   turnOutcome: string | null;
   runtimePolicy: RuntimePolicySummary | null;
   fileMutationPolicy: FileMutationPolicySummary | null;
-  failureRecovery: FailureRecoveryStats | null;
   editRecovery: EditRecoveryStats | null;
-  compositeTools: CompositeToolsStats | null;
   readGuard: ReadGuardStats | null;
-  contextCompaction: ContextCompactionStats | null;
   convergenceGuidance: ConvergenceSummary | null;
 }
 
