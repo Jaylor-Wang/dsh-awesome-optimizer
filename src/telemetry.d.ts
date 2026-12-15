@@ -25,7 +25,9 @@ export interface TurnTelemetrySummary {
   parallelismRatio: number;
   failedToolCalls: number;
   reminders: number;
+  /** Main conversation changes only. Auxiliary calls never replace its baseline. */
   prefixChanges: number;
+  prefixStats: Record<'main' | 'auxiliary', { comparisons: number; changes: number }>;
   wallClockMs: number;
   modelStreamMs: number;
   firstTokenMs: {
@@ -44,6 +46,8 @@ export interface TurnTelemetrySummary {
   };
   /** Adapter stream coverage, not raw HTTP request coverage. Counts include explicitly reported zero. */
   cacheUsageCoverage: { streamAttempts: number; readReported: number; writeReported: number };
+  /** Adapter attempts without usage, or with usage but no valid cache read count, respectively. */
+  cacheReadGaps: { noUsage: number; missingCounter: number };
   turnOutcome: string | null;
   runtimePolicy: RuntimePolicySummary | null;
   fileMutationPolicy: FileMutationPolicySummary | null;

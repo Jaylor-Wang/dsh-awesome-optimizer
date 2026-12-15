@@ -11,6 +11,27 @@ let originalFetch;
 let wrappedFetch;
 const MAX_EVENT = 1024 * 1024;
 
+// DSH leaves purpose unset for conversation requests. Never infer it from tools or length.
+export function auxiliaryPurpose(purpose) {
+  return typeof purpose === 'string' && purpose.length ? purpose : null;
+}
+
+function readCounter(usage) {
+  const candidates = [
+    ['prompt_tokens_details.cached_tokens', usage.prompt_tokens_details?.cached_tokens],
+    ['input_tokens_details.cached_tokens', usage.input_tokens_details?.cached_tokens],
+    ['prompt_cache_hit_tokens', usage.prompt_cache_hit_tokens],
+    ['cache_read_input_tokens', usage.cache_read_input_tokens],
+    ['cached_tokens', usage.cached_tokens]
+  ];
+  let status = 'missing-counter';
+  for (const [source, value] of candidates) {
+    if (Number.isFinite(value) && value >= 0) return { status: 'reported', source, tokens: value };
+    if (value != null) status = 'invalid-counter';
+  }
+  return { status, source: null, tokens: null };
+}
+
 function numericUsage(value, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 2) return {};
   const out = {};
@@ -54,7 +75,7 @@ function acquire() {
       }
       const body = JSON.parse(init.body);
       if (!Array.isArray(body.messages)) return delegate(input, init);
-      record = active.owner.request(active.session, body, url);
+      record = active.owner.request(active.session, body, url, active.purpose);
     } catch { /* Observation must not fail inference. */ }
     let response;
     try { response = await delegate(input, init); }
@@ -65,10 +86,13 @@ function acquire() {
     if (!record) return response;
     active.owner.emit({ type: 'response', request: record.request, status: response.status,
       requestId: identifier(response.headers.get('x-request-id') ?? response.headers.get('request-id')) });
-    if (!response.body) return response;
-    const contentType = response.headers.get('content-type') ?? '';
+    const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
     const isSse = contentType.includes('text/event-stream');
-    if (!isSse && !contentType.includes('application/json')) return response;
+    if (!response.body || (!isSse && !contentType.includes('application/json'))) {
+      active.owner.emit({ type: 'capture-gap', request: record.request,
+        reason: !response.body ? 'no-body' : 'unsupported-content-type' });
+      return response;
+    }
     const decoder = new TextDecoder();
     let pending = '';
     let pendingBytes = 0;
@@ -76,13 +100,28 @@ function acquire() {
     let lineHasContent = false;
     let afterCr = false;
     let afterBlankCr = false;
+    let cacheRead = { status: 'no-usage', source: null, tokens: null };
+    let completed = false;
+    let parseError = false;
+    const complete = reason => {
+      if (completed) return;
+      completed = true;
+      active.owner.emit({ type: 'complete', request: record.request, captureGap: dropped || parseError, reason, cacheRead });
+    };
     const observe = text => {
+      // Some SSE consumers stop at [DONE] without draining the underlying HTTP body.
+      if (isSse && text.trim() === '[DONE]') { complete('done'); return; }
       try {
         const event = JSON.parse(text);
-        if (event.usage) active.owner.emit({ type: 'usage', request: record.request,
-          usage: numericUsage(event.usage), responseId: identifier(event.id),
+        if (!event.usage || typeof event.usage !== 'object') return;
+        const counter = readCounter(event.usage);
+        // Usage events are snapshots, and a final partial snapshot may omit an earlier counter.
+        if (counter.status === 'reported' || cacheRead.status === 'no-usage' ||
+            (counter.status === 'invalid-counter' && cacheRead.status !== 'reported')) cacheRead = counter;
+        active.owner.emit({ type: 'usage', request: record.request,
+          usage: numericUsage(event.usage), cacheRead: counter, responseId: identifier(event.id),
           model: identifier(event.model), systemFingerprint: identifier(event.system_fingerprint) });
-      } catch { /* Ignore non-JSON events such as [DONE]. */ }
+      } catch { parseError = true; }
     };
     const emitSseEvent = rawEvent => {
       const data = rawEvent.split(/\r\n|\r|\n/)
@@ -139,20 +178,23 @@ function acquire() {
     };
     const stream = response.body.pipeThrough(new TransformStream({
       transform(chunk, controller) {
-        try { inspect(chunk); } catch { /* Preserve the original stream. */ }
+        try { if (!completed) inspect(chunk); } catch { parseError = true; }
         controller.enqueue(chunk);
       },
       flush() {
         try {
-          if (!dropped) {
+          if (!dropped && !completed) {
             const tail = pending + decoder.decode();
             if (tail) {
               if (isSse) emitSseEvent(tail);
               else observe(tail);
             }
           }
-        } catch { /* Preserve stream completion. */ }
-        active.owner.emit({ type: 'complete', request: record.request, captureGap: dropped });
+        } catch { parseError = true; }
+        complete('eof');
+      },
+      cancel() {
+        if (!completed) active.owner.emit({ type: 'capture-gap', request: record.request, reason: 'interrupted' });
       }
     }));
     return preserveMetadata(new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers }), response);
@@ -229,11 +271,11 @@ export class CacheDiagnostics {
     } catch { this.stop('observer-failed'); }
   }
 
-  request(session, body, url) {
+  request(session, body, url, purpose = null) {
     const messages = body.messages.map(digest);
     const { messages: ignored, ...config } = body;
     const configDigest = digest(config);
-    const key = digest([session, url.origin, url.pathname, body.model]);
+    const key = digest([session, url.origin, url.pathname, body.model, purpose]);
     const previous = this.previous.get(key);
     let firstDifference = null;
     if (previous) {
@@ -242,6 +284,9 @@ export class CacheDiagnostics {
       }
     }
     const record = { type: 'request', request: randomUUID(), session: digest(session),
+      requestKind: purpose === null ? 'main' : 'auxiliary',
+      stream: typeof body.stream === 'boolean' ? body.stream : null,
+      includeUsage: typeof body.stream_options?.include_usage === 'boolean' ? body.stream_options.include_usage : null,
       endpoint: digest(url.origin + url.pathname), model: identifier(body.model),
       messages, configDigest, toolsDigest: body.tools === undefined ? null : digest(body.tools),
       cacheKeyDigest: body.prompt_cache_key === undefined ? null : digest(body.prompt_cache_key),
@@ -255,9 +300,9 @@ export class CacheDiagnostics {
     return record;
   }
 
-  wrap(session, next) {
+  wrap(session, next, purpose) {
     if (session === undefined || session === null || this.closed) return next();
-    const active = { owner: this, session: String(session) };
+    const active = { owner: this, session: String(session), purpose: auxiliaryPurpose(purpose) };
     return (async function* () {
       const stream = scope.run(active, next);
       const iterator = stream[Symbol.asyncIterator]();

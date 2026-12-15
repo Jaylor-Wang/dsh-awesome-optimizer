@@ -81,6 +81,9 @@ const subConfigs: [
     ];
     const cacheRead: number | null = summary.usage.cacheReadTokens;
     const coverage: number = summary.cacheUsageCoverage.readReported;
+    const cacheDiagnostics: number[] = [summary.cacheReadGaps.noUsage, summary.cacheReadGaps.missingCounter,
+      summary.prefixStats.main.comparisons, summary.prefixStats.auxiliary.changes];
+    void cacheDiagnostics;
     const editHints: number | undefined = summary.editRecovery?.hintsAttached;
     const reminders: number | undefined = summary.convergenceGuidance?.remindersSent;
     const lastSignal: ConvergenceSignal | null | undefined = summary.convergenceGuidance?.lastSignal;

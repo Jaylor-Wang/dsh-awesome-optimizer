@@ -254,12 +254,39 @@ test('turn cache coverage counts explicit zero and excludes missing counters per
   assert.equal(summary.usage.cacheReadTokens, 38);
   assert.equal(summary.usage.cacheWriteTokens, 0);
   assert.deepEqual(summary.cacheUsageCoverage, { streamAttempts: 4, readReported: 2, writeReported: 1 });
+  assert.deepEqual(summary.cacheReadGaps, { noUsage: 1, missingCounter: 1 });
   manager.onSessionEvent(session, { type: 'turn/start', data: { turn: 2 } });
   manager.onSessionEvent(session, { type: 'assistant/message', data: { turn: 2 } });
   const untracked = manager.getSummary(session);
   assert.equal(untracked.modelRequests, 1);
   assert.equal(untracked.usage.cacheReadTokens, null);
   assert.deepEqual(untracked.cacheUsageCoverage, { streamAttempts: 0, readReported: 0, writeReported: 0 });
+  assert.deepEqual(untracked.cacheReadGaps, { noUsage: 0, missingCounter: 0 });
+});
+
+test('main and auxiliary prefixes use independent baselines without losing usage attempts', async () => {
+  const manager = new AgentTelemetryManager({});
+  const session = { id: 'purpose' };
+  manager.onSessionEvent(session, { type: 'turn/start', data: { turn: 1 } });
+  const run = async (text, purpose, model = 'model') => {
+    const options = { sessionId: session.id, messages: [{ role: 'user', content: text }], purpose, model };
+    for await (const _ of manager.wrapStream(options, async function* () {})) {}
+  };
+  await run('main');
+  await run('short', 'session-title');
+  await run('main');
+  await run('new title', 'session-title');
+  await run('other', 'summary');
+  const summary = manager.getSummary(session);
+  assert.equal(summary.modelRequests, 5);
+  assert.equal(summary.prefixChanges, 0);
+  assert.deepEqual(summary.prefixStats, { main: { comparisons: 1, changes: 0 }, auxiliary: { comparisons: 1, changes: 1 } });
+  summary.prefixStats.main.changes = 99;
+  await run('changed');
+  await run('another route', undefined, 'new-model');
+  assert.deepEqual(manager.getSummary(session).prefixStats.main, { comparisons: 2, changes: 1 });
+  assert.equal(manager.getSummary(session).prefixChanges, 1);
+  assert.equal(manager.getSummary(session, 99).prefixStats.auxiliary.comparisons, 0);
 });
 
 test('agentTelemetry attributes interleaved streams to their session IDs', async () => {

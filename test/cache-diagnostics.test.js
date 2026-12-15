@@ -108,9 +108,11 @@ test('HTTP zero remains visible when the adapter omits the same counter in the t
     for (const dispose of hooks.get('dispose') ?? []) await dispose();
     const rawUsage = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse).find(r => r.type === 'usage');
     assert.equal(rawUsage.usage.prompt_tokens_details.cached_tokens, 0);
+    assert.deepEqual(rawUsage.cacheRead, { status: 'reported', source: 'prompt_tokens_details.cached_tokens', tokens: 0 });
     const summary = manager.getSummary(session);
     assert.equal(summary.usage.inputTokens, 10);
     assert.equal(summary.usage.cacheReadTokens, null);
+    assert.deepEqual(summary.cacheReadGaps, { noUsage: 0, missingCounter: 1 });
     assert.deepEqual(summary.cacheUsageCoverage, { streamAttempts: 1, readReported: 0, writeReported: 0 });
   } finally {
     for (const dispose of hooks.get('dispose') ?? []) await dispose();
@@ -119,6 +121,68 @@ test('HTTP zero remains visible when the adapter omits the same counter in the t
     assert.ok(path.basename(directory).startsWith('optimizer-cache-test-'));
     rmSync(directory, { recursive: true });
   }
+});
+
+test('HTTP diagnostics separate DSH purposes, keep routes private and report missing usage distinctly', async t => {
+  const file = rotationFixture(t);
+  const hooks = new Map();
+  const ctx = { on(name, fn) { hooks.set(name, fn); } };
+  const saved = globalThis.fetch;
+  let payload;
+  globalThis.fetch = async () => new Response(JSON.stringify(payload), { headers: { 'content-type': 'application/json' } });
+  try {
+    applyTelemetry(ctx, { trackStreams: false, cacheDiagnosticsPath: file });
+    const run = async (purpose, usage) => {
+      payload = { usage };
+      const body = JSON.stringify({ model: 'test', messages: purpose ? [{ role: 'user', content: purpose }] : messages });
+      for await (const _ of hooks.get('llm/stream')({ sessionId: 'session', purpose }, async function* () {
+        yield await (await fetch(endpoint, { body })).json();
+      })) {}
+    };
+    await run(undefined, { prompt_tokens: 10 });
+    await run('SECRET-TITLE', undefined);
+    await run(undefined, { prompt_cache_hit_tokens: 0 });
+    await run('SECRET-SUMMARY', { input_tokens_details: { cached_tokens: 7 } });
+    await run('SECRET-TITLE', { cache_read_input_tokens: 3 });
+    await run(undefined, { cached_tokens: -1 });
+    await hooks.get('dispose')();
+    const text = readFileSync(file, 'utf8');
+    assert.ok(!text.includes('SECRET'));
+    const rows = text.trim().split('\n').map(JSON.parse);
+    const requests = rows.filter(r => r.type === 'request');
+    assert.deepEqual(requests.map(r => r.requestKind), ['main', 'auxiliary', 'main', 'auxiliary', 'auxiliary', 'main']);
+    assert.deepEqual(requests.map(r => r.prefixStable), [null, null, true, null, true, true]);
+    assert.equal(requests[2].previousRequest, requests[0].request);
+    assert.equal(requests[4].previousRequest, requests[1].request);
+    const counters = rows.filter(r => r.type === 'complete').map(r => r.cacheRead);
+    assert.deepEqual(counters.map(r => r.status), ['missing-counter', 'no-usage', 'reported', 'reported', 'reported', 'invalid-counter']);
+    assert.deepEqual(counters.map(r => r.tokens), [null, null, 0, 7, 3, null]);
+  } finally {
+    await hooks.get('dispose')?.();
+    globalThis.fetch = saved;
+  }
+});
+
+test('SSE DONE records the last valid cache observation once even before EOF', async t => {
+  const records = [];
+  const saved = globalThis.fetch;
+  const data = [{ cached_tokens: 1 }, { prompt_tokens_details: { cached_tokens: 12 } }, { prompt_tokens: 100 }]
+    .map(usage => `data: ${JSON.stringify({ usage })}\n\n`).join('') + 'data: [DONE]\n\n';
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(data)); }
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const diagnostics = new CacheDiagnostics(null, { sink: record => records.push(record) });
+  t.after(async () => { await diagnostics.dispose(); globalThis.fetch = saved; });
+  const body = JSON.stringify({ messages, stream: true, stream_options: { include_usage: true } });
+  for await (const _ of diagnostics.wrap('stream', async function* () {
+    const reader = (await fetch(endpoint, { body })).body.getReader();
+    yield await reader.read();
+    await reader.cancel();
+  })) {}
+  assert.equal(records[0].includeUsage, true);
+  assert.equal(records.filter(r => r.type === 'complete').length, 1);
+  assert.equal(records.at(-1).reason, 'done');
+  assert.equal(records.at(-1).cacheRead.tokens, 12);
 });
 
 test('HTTP diagnostics enforce byte limits per SSE event regardless of chunk boundaries', async () => {

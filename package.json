@@ -1,6 +1,6 @@
 {
 	"name": "dsh-awesome-optimizer",
-	"version": "5.0.0",
+	"version": "5.1.0",
 	"description": "Runtime guards, prompt customization, read and edit assistance, convergence guidance and cache telemetry for DeepSeek Harness without custom tools.",
 	"type": "module",
 	"main": "src/index.js",

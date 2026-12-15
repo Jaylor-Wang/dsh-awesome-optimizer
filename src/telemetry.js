@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CacheDiagnostics } from './cache-diagnostics.js';
+import { auxiliaryPurpose, CacheDiagnostics } from './cache-diagnostics.js';
 import z from '@deepseek-ai/schemastery';
 import { CONVERGENCE_SOURCE } from './notice-source.js';
 export const TelemetryConfig = z.object({
@@ -8,6 +8,10 @@ export const TelemetryConfig = z.object({
   onTurnSummary: z.any(),
   cacheDiagnosticsPath: z.string()
 });
+
+function emptyPrefixStats() {
+  return { main: { comparisons: 0, changes: 0 }, auxiliary: { comparisons: 0, changes: 0 } };
+}
 
 function computeQuantile(sortedNumbers, p) {
   if (!sortedNumbers.length) return null;
@@ -143,7 +147,7 @@ export class AgentTelemetryManager {
       reminders: 0,
       turnOutcome: null,
       streamAttempts: [],
-      prefixChanges: 0
+      prefixStats: emptyPrefixStats()
     };
   }
 
@@ -230,11 +234,19 @@ export class AgentTelemetryManager {
     if (!state) return next();
 
     if (Array.isArray(options?.messages)) {
+      const purpose = auxiliaryPurpose(options.purpose);
+      const kind = purpose === null ? 'main' : 'auxiliary';
+      // Bound history to the last request of each kind, not a map of arbitrary purpose strings.
+      const histories = this.previousHistories.get(session) ?? {};
+      const previous = histories[kind];
       const history = options.messages.map(message => this.#digestMessage(message));
-      if (this.previousHistories.get(session)?.some((msg, idx) => history[idx] !== msg)) {
-        state.prefixChanges++;
+      if (previous?.purpose === purpose && previous.provider === options.provider && previous.model === options.model) {
+        const stats = state.prefixStats[kind];
+        stats.comparisons++;
+        if (previous.history.some((msg, idx) => history[idx] !== msg)) stats.changes++;
       }
-      this.previousHistories.set(session, history);
+      histories[kind] = { purpose, provider: options.provider, model: options.model, history };
+      this.previousHistories.set(session, histories);
     }
 
     const attempt = {
@@ -288,11 +300,13 @@ export class AgentTelemetryManager {
         failedToolCalls: 0,
         reminders: 0,
         prefixChanges: 0,
+        prefixStats: emptyPrefixStats(),
         wallClockMs: 0,
         modelStreamMs: 0,
         firstTokenMs: { n: 0, p50: null, p95: null },
         usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: null, cacheWriteTokens: null },
         cacheUsageCoverage: { streamAttempts: 0, readReported: 0, writeReported: 0 },
+        cacheReadGaps: { noUsage: 0, missingCounter: 0 },
         turnOutcome: null,
         runtimePolicy: null,
         fileMutationPolicy: null,
@@ -324,13 +338,15 @@ export class AgentTelemetryManager {
 
     const sumUsage = key => state.streamAttempts.reduce((sum, item) => sum + (item.usage?.[key] ?? 0), 0);
     const cacheUsageCoverage = { streamAttempts: state.streamAttempts.length, readReported: 0, writeReported: 0 };
+    const cacheReadGaps = { noUsage: 0, missingCounter: 0 };
     let cacheReadTokens = 0;
     let cacheWriteTokens = 0;
     for (const attempt of state.streamAttempts) {
       if (attempt.cacheReadTokens !== null) {
         cacheUsageCoverage.readReported++;
         cacheReadTokens += attempt.cacheReadTokens;
-      }
+      } else if (attempt.usage == null) cacheReadGaps.noUsage++;
+      else cacheReadGaps.missingCounter++;
       if (attempt.cacheWriteTokens !== null) {
         cacheUsageCoverage.writeReported++;
         cacheWriteTokens += attempt.cacheWriteTokens;
@@ -349,7 +365,8 @@ export class AgentTelemetryManager {
       parallelismRatio,
       failedToolCalls: state.failedToolCalls,
       reminders: state.reminders,
-      prefixChanges: state.prefixChanges,
+      prefixChanges: state.prefixStats.main.changes,
+      prefixStats: { main: { ...state.prefixStats.main }, auxiliary: { ...state.prefixStats.auxiliary } },
       wallClockMs,
       modelStreamMs,
       firstTokenMs: {
@@ -364,6 +381,7 @@ export class AgentTelemetryManager {
         cacheWriteTokens: cacheUsageCoverage.writeReported > 0 ? cacheWriteTokens : null
       },
       cacheUsageCoverage,
+      cacheReadGaps,
       turnOutcome: state.turnOutcome,
       runtimePolicy: this.#getService('runtimePolicy')?.getSummary(targetSession, state.turn) ?? null,
       fileMutationPolicy: this.#getService('fileMutationPolicy')?.getSummary(targetSession, state.turn) ?? null,
@@ -383,7 +401,7 @@ export function applyTelemetry(ctx, rawConfig = {}) {
     const warn = reason => { try { ctx.logger?.warn?.(`Cache diagnostics disabled: ${reason}`); } catch {} };
     try {
       const diagnostics = new CacheDiagnostics(config.cacheDiagnosticsPath, { onStop: warn });
-      ctx.on('llm/stream', (options, next) => diagnostics.wrap(options?.sessionId, next));
+      ctx.on('llm/stream', (options, next) => diagnostics.wrap(options?.sessionId, next, options?.purpose));
       ctx.on('dispose', () => diagnostics.dispose());
     } catch { warn('initialization-failed'); }
   }

@@ -73,7 +73,7 @@ dsh plugin --profile web add dsh-awesome-optimizer
 - **读取 `/read-guard`**：截断超长行，对支持的语言提供未读部分大纲。先通过宿主文件服务检查路径、文件大小和访问权限，默认检查上限 512 KiB。`astOutline: auto` 对常规文件使用词法分析，必要时将经过检查的内容通过 stdin 交给 ast-grep；可设 `off` 或 `always`。默认超时 750 ms，输出上限 256 KiB，失败时回退词法分析。大纲缓存按会话、后端、文件身份、语言与版本隔离，默认 32 项、256 KiB；写入、编辑、补丁和 Shell 执行会使其失效。`outlineCacheHitRate` 与上游模型缓存命中率不同。
 - **编辑 `/edit-recovery`**：原生 `edit` 匹配失败时附加有行号的附近内容或歧义提示，不自动修改文件。
 - **收敛 `/convergence`**：仅引导使用原生工具，不修改准入。默认 `adaptive` 在连续 4 步单工具读取或长尾停滞（第 12 步起、连续 6 步无进展）时提醒；冷却 6 步，每轮最多 4 次。也支持 `periodic`。`injectGuidance: false` 可关闭静态指引而保留提醒。
-- **遥测 `/telemetry`**：记录请求、首字延迟、工具批次、Token 用量、缓存统计覆盖率和消息前缀变化。`getSummary(session, turn)` 只读最近跟踪的轮次，`compareTurnSummaries` 比较两次结果。缺失的缓存计数不视为零。未挂载的可选模块统计为 `null`。
+- **遥测 `/telemetry`**：记录请求、首字延迟、工具批次、Token 用量与缓存覆盖率。`prefixStats` 按 DSH 的 `purpose` 区分主对话与辅助请求，`prefixChanges` 仅统计主对话。`cacheReadGaps` 区分未收到用量和缺少有效缓存计数，均不视为零命中。`getSummary(session, turn)` 只读最近跟踪的轮次，`compareTurnSummaries` 比较两次结果。未挂载的可选模块统计为 `null`。
 
 ## 本地验证
 
