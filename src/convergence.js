@@ -1,6 +1,6 @@
 import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { observeStepTools } from './step-tool-admission.js';
+import { getStepTool, observeStepTools } from './step-tool-admission.js';
 
 export const name = 'agent-optimizer-convergence';
 export const inject = ['systemPrompt', 'tools'];
@@ -53,12 +53,12 @@ export const ConvergenceConfig = z.object({
 function hasTool(ctx, toolName, agent, toolSet) {
   try {
     const tools = ctx?.tools;
-    if (!tools?.get || tools.get(toolName, agent, toolSet) === undefined) return false;
+    if (!tools?.get || getStepTool(tools, toolName, agent, toolSet) === undefined) return false;
     if (toolName === 'find_and_read') {
-      return tools.get('grep', agent, toolSet) !== undefined;
+      return getStepTool(tools, 'grep', agent, toolSet) !== undefined;
     }
     if (toolName === 'edit_batch') {
-      return tools.get('edit', agent, toolSet) !== undefined;
+      return getStepTool(tools, 'edit', agent, toolSet) !== undefined;
     }
     return true;
   } catch {

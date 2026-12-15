@@ -1,57 +1,87 @@
 import { symbols } from '@deepseek-ai/cordis';
 
-const resolvers = new WeakMap();
+const registries = new WeakMap();
 const observers = new WeakMap();
 
-// rc.3 evaluates registration conditions independently. Apply dependency gates
-// to the resolved view shared by prompt assembly and the execution pipeline.
+export function getStepTool(tools, name, agent, toolStep) {
+  const definition = tools?.get?.(name, agent);
+  return definition !== undefined && (toolStep?.declares(definition) ?? true) ? definition : undefined;
+}
+
+// Apply dependency gates to prompt declarations and execution on rc.1 roots.
 export function requireStepTool(ctx, definition, isDependencyAdmitted) {
   const tools = ctx.tools;
   const service = tools[symbols.original] ?? tools;
-  if (typeof service.resolve !== 'function') return;
-
-  ctx.effect(() => {
-    let entry = resolvers.get(service);
+  if (typeof service.get !== 'function' || typeof service.getAll !== 'function') return;
+  const install = () => {
+    let entry = registries.get(service);
     if (!entry) {
-      const descriptor = Object.getOwnPropertyDescriptor(service, 'resolve');
-      const resolve = service.resolve;
+      const getDescriptor = Object.getOwnPropertyDescriptor(service, 'get');
+      const getAllDescriptor = Object.getOwnPropertyDescriptor(service, 'getAll');
+      const get = service.get;
+      const getAll = service.getAll;
       const rules = new Map();
-      async function resolveWithDependencies(context) {
-        const stepTools = await resolve.call(this, context);
-        if (rules.size === 0) return stepTools;
-        const initial = stepTools.view(context.agent);
-        const gates = [...rules].filter(([tool]) => initial.get(tool.name) === tool)
-          .map(([tool, allows]) => ({ tool, allows, admitted: allows(initial, context.agent) }));
-        if (gates.length === 0) return stepTools;
-        return Object.freeze({
-          dispose: () => stepTools.dispose(),
-          view(scope) {
-            const admitted = stepTools.view(scope);
-            let filtered;
-            for (const gate of gates) {
-              if (admitted.get(gate.tool.name) !== gate.tool) continue;
-              if (gate.admitted && gate.allows(admitted, scope)) continue;
-              filtered ??= new Map(admitted);
-              filtered.delete(gate.tool.name);
-            }
-            return filtered ?? admitted;
-          }
-        });
+      const rawView = scope => ({
+        get: name => get.call(service, name, scope),
+        has: name => get.call(service, name, scope) !== undefined
+      });
+      const allowed = (candidate, scope) => {
+        const rule = rules.get(candidate);
+        if (!rule) return true;
+        try { return rule(rawView(scope), scope) === true; } catch { return false; }
+      };
+      function getWithDependencies(name, scope) {
+        const candidate = get.call(this, name, scope);
+        return candidate !== undefined && allowed(candidate, scope) ? candidate : undefined;
       }
-      service.resolve = resolveWithDependencies;
-      entry = { descriptor, resolveWithDependencies, rules };
-      resolvers.set(service, entry);
+      function getAllWithDependencies(scope) {
+        return getAll.call(this, scope).filter(candidate => allowed(candidate, scope));
+      }
+      service.get = getWithDependencies;
+      service.getAll = getAllWithDependencies;
+      entry = { getDescriptor, getAllDescriptor, getWithDependencies, getAllWithDependencies, rules };
+      registries.set(service, entry);
     }
     entry.rules.set(definition, isDependencyAdmitted);
     return () => {
       entry.rules.delete(definition);
       if (entry.rules.size !== 0) return;
-      resolvers.delete(service);
-      if (service.resolve !== entry.resolveWithDependencies) return;
-      if (entry.descriptor) Object.defineProperty(service, 'resolve', entry.descriptor);
-      else delete service.resolve;
+      registries.delete(service);
+      if (service.get === entry.getWithDependencies) {
+        if (entry.getDescriptor) Object.defineProperty(service, 'get', entry.getDescriptor);
+        else delete service.get;
+      }
+      if (service.getAll === entry.getAllWithDependencies) {
+        if (entry.getAllDescriptor) Object.defineProperty(service, 'getAll', entry.getAllDescriptor);
+        else delete service.getAll;
+      }
     };
-  });
+  };
+  const cleanup = typeof ctx.effect === 'function' ? ctx.effect(install) : install();
+  if (typeof tools.guard === 'function') {
+    const guardCleanup = tools.guard(exec => {
+      if (exec.name !== definition.name || exec.definition !== definition) return undefined;
+      return isDependencyAdmitted(rawAdmissionView(tools, exec.agent, exec.toolStep), exec.agent)
+        ? undefined
+        : `tool "${definition.name}" is unavailable because a required tool is not admitted for this step`;
+    });
+    if (typeof ctx.effect === 'function') ctx.effect(() => guardCleanup);
+    else return () => { cleanup?.(); guardCleanup(); };
+  }
+  return cleanup;
+}
+
+function rawAdmissionView(tools, agent, toolStep) {
+  return {
+    get: name => {
+      const candidate = tools?.get?.(name, agent);
+      return candidate !== undefined && (toolStep?.declares(candidate) ?? true) ? candidate : undefined;
+    },
+    has: name => {
+      const candidate = tools?.get?.(name, agent);
+      return candidate !== undefined && (toolStep?.declares(candidate) ?? true);
+    }
+  };
 }
 
 // rc.3 supplies the resolved set during assembly, before the pre-step waterfall.
@@ -63,10 +93,10 @@ export function observeStepTools(ctx) {
   const steps = new WeakMap();
   const get = (agent, signal) => {
     const step = steps.get(agent.session);
-    return step?.agent === agent && step.signal === signal ? step.toolSet : undefined;
+    return step?.agent === agent && step.signal === signal ? step.toolStep : undefined;
   };
-  ctx.on('system-prompt/assemble', (_assembly, { agent, signal, toolSet }, next) => {
-    if (agent?.session && signal && toolSet) steps.set(agent.session, { agent, signal, toolSet });
+  ctx.on('system-prompt/assemble', (_assembly, { agent, signal, toolStep }, next) => {
+    if (agent?.session && signal && toolStep) steps.set(agent.session, { agent, signal, toolStep });
     return next();
   }, { prepend: true });
   ctx.on('session/event', (session, event) => {

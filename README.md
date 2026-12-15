@@ -79,7 +79,7 @@ High-performance runtime policy guards, persistent Python & Node evaluation daem
 
 ## Installation & Quickstart
 
-The runtime peer dependencies target DSH `0.2.2-rc.3`. Use the host's compatible Cordis, Schemastery, LLM, and tool pipeline packages.
+The runtime peer dependencies support DSH `0.3.0-rc.1` and later `0.3.x` releases. Use the host's compatible Cordis, Schemastery, LLM, and tool pipeline packages.
 
 ### 1. Via DSH Plugin Command (Recommended)
 

@@ -1,6 +1,7 @@
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import persistentEvalPlugin, {
   applyPersistentEval,
   DaemonPool,
@@ -649,17 +650,10 @@ fetched + globalThis.offset;
     try {
       const restrictDispose = host.agent.ctx.tools.restrict({ deny: ['bash'] });
       try {
-        const restrictedSet = await host.ctx.tools.resolve({
-          agent: host.agent,
-          signal: new AbortController().signal
-        });
-        try {
-          assert.equal(host.ctx.tools.executable('bash', host.agent, restrictedSet), undefined);
-          assert.equal(host.ctx.tools.executable(EVAL_PYTHON_TOOL, host.agent, restrictedSet), undefined);
-          assert.equal(host.ctx.tools.executable(EVAL_NODE_TOOL, host.agent, restrictedSet), undefined);
-        } finally {
-          restrictedSet.dispose();
-        }
+        const restrictedStep = ToolStep.capture(host.ctx.tools, host.agent);
+        assert.equal(restrictedStep.declarations.some(tool => tool.name === 'bash'), false);
+        assert.equal(restrictedStep.declarations.some(tool => tool.name === EVAL_PYTHON_TOOL), false);
+        assert.equal(restrictedStep.declarations.some(tool => tool.name === EVAL_NODE_TOOL), false);
         await host.run('Check model tool list without bash');
         const advertised = host.requests[0].tools.map(t => t.name);
         assert.equal(advertised.includes('bash'), false);
@@ -678,17 +672,10 @@ fetched + globalThis.offset;
     try {
       const restrictDispose = optOutHost.agent.ctx.tools.restrict({ deny: ['bash'] });
       try {
-        const set = await optOutHost.ctx.tools.resolve({
-          agent: optOutHost.agent,
-          signal: new AbortController().signal
-        });
-        try {
-          assert.equal(optOutHost.ctx.tools.executable('bash', optOutHost.agent, set), undefined);
-          assert.ok(optOutHost.ctx.tools.executable(EVAL_PYTHON_TOOL, optOutHost.agent, set));
-          assert.ok(optOutHost.ctx.tools.executable(EVAL_NODE_TOOL, optOutHost.agent, set));
-        } finally {
-          set.dispose();
-        }
+        const step = ToolStep.capture(optOutHost.ctx.tools, optOutHost.agent);
+        assert.equal(step.declarations.some(tool => tool.name === 'bash'), false);
+        assert.equal(step.declares(optOutHost.ctx.tools.get(EVAL_PYTHON_TOOL, optOutHost.agent)), true);
+        assert.equal(step.declares(optOutHost.ctx.tools.get(EVAL_NODE_TOOL, optOutHost.agent)), true);
       } finally {
         restrictDispose();
       }
@@ -708,17 +695,12 @@ fetched + globalThis.offset;
       ]
     });
     try {
-      const bash = host.ctx.tools.get('bash', host.agent);
-      let conditionChecks = 0;
-      host.agent.ctx.tools.register(bash, {
-        when: async () => {
-          conditionChecks++;
-          return host.requests.length > 0;
-        }
+      const releaseShell = host.agent.ctx.tools.restrict({ deny: ['bash'] });
+      host.ctx.on('session/event', (_session, event) => {
+        if (event.type === 'step/end' && event.data.step === 1) releaseShell();
       });
       await host.run('Check conditional shell admission.');
       assert.equal(host.errors.length, 0);
-      assert.equal(conditionChecks, 3);
       for (const name of ['bash', EVAL_PYTHON_TOOL, EVAL_NODE_TOOL]) {
         assert.deepEqual(host.requests.map(request => request.tools.some(tool => tool.name === name)), [false, true, true]);
       }

@@ -3,6 +3,7 @@ import z from '@deepseek-ai/schemastery';
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { normalizePath } from './runtime-policy.js';
+import { createToolExecutionSource, getStepTool } from './tool-registry-compat.js';
 import { observeStepTools, requireStepTool } from './step-tool-admission.js';
 
 export const RECOVERY_SOURCE = 'optimizer-write-recovery';
@@ -91,7 +92,7 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
   if (!enabled) return null;
   const attemptsLimit = Math.min(1, Math.max(1, Math.floor(Number.isFinite(maxAttempts) ? maxAttempts : 1)));
   const states = new WeakMap();
-  const pipeline = new ToolExecutionPipeline(ctx);
+  const pipeline = new ToolExecutionPipeline(ctx, createToolExecutionSource(ctx.tools));
 
   const getStats = session => {
     const s = session && states.get(session);
@@ -168,7 +169,7 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
     if (exec.agent && eligible(exec, result)) {
       const state = states.get(exec.agent.session);
       if (state) {
-        state.candidates.set(exec.token, ctx.tools.executable('write', exec.agent, exec.toolSet));
+        state.candidates.set(exec.token, exec.definition);
       }
     }
     return result;
@@ -203,7 +204,7 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
     if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision;
     const record = getRecoverableRecord(agent);
     const stepTools = getStepTools(agent, signal);
-    if (!record || record.notified || stepTools?.view(agent).get(RETRY_TOOL) !== retryDefinition) return decision;
+    if (!record || record.notified || !stepTools?.declares(retryDefinition)) return decision;
     const state = states.get(agent.session);
     if (decision.messages.length === 0 && (state.rootResults === 0 || state.concluded)) return decision;
     const notice = createUserMessage({
@@ -249,7 +250,7 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
         throw new Error('No matching recoverable write in this turn. Use the normal write tool if still needed.');
       }
       state.record = undefined;
-      if (ctx.tools.executable('write', exec.agent, exec.toolSet) !== record.definition) {
+      if (getStepTool(ctx.tools, 'write', exec.agent, exec.toolStep) !== record.definition) {
         record.invalidate('tool-definition-change');
         if (state) state.stats.invalidated++;
         throw new Error('The original write tool is no longer admitted. The recovery reference has expired.');
@@ -262,11 +263,11 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
       const prepared = await pipeline.prepare({
         callId: subCallId,
         rootCallId: exec.rootCallId,
-        parent: exec.token,
+        parent: { token: exec.token, host: exec.host },
         name: 'write',
         arguments: record.args,
         agent: exec.agent,
-        toolSet: exec.toolSet,
+        toolStep: exec.toolStep,
         signal: exec.signal
       });
       const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared;
@@ -288,7 +289,7 @@ export function applyFailureRecovery(ctx, { enabled = true, maxAttempts = 1 } = 
       return result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     }
   };
-  ctx.tools.register(retryDefinition, { when: ({ agent }) => getRecoverableRecord(agent) !== undefined });
+  ctx.tools.register(retryDefinition);
   requireStepTool(ctx, retryDefinition, (admitted, agent) => {
     const record = getRecoverableRecord(agent);
     return record !== undefined && admitted.get('write') === record.definition;

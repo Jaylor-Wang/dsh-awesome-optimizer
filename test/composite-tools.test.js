@@ -691,7 +691,7 @@ test('edit_batch non-atomic preflight normalizes CRLF and reports multiple-match
   }
 });
 
-test('find_and_read respects step toolSet read admission and tolerates throwing workingDirectory', async () => {
+test('find_and_read respects step read restrictions and tolerates throwing workingDirectory', async () => {
   const host = await createTestRuntime({
     files: { 'a.ts': 'export const target = 1;\n' },
     script: [
@@ -701,14 +701,7 @@ test('find_and_read respects step toolSet read admission and tolerates throwing 
   });
 
   try {
-    // Shadow read with a per-agent conditional tool denied in the step toolSet
-    host.agent.ctx.tools.register({
-      name: 'read',
-      description: 'Conditional read denied for this step.',
-      parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' } } },
-      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-      async execute() { throw new Error('read should not be dispatched'); }
-    }, { when: () => false });
+    host.agent.ctx.tools.restrict({ deny: ['read'] });
 
     const origGet = host.ctx.get.bind(host.ctx);
     host.ctx.get = name => {

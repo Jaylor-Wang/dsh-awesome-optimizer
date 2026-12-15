@@ -404,5 +404,5 @@ export function registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall }
       }
       return rendered;
     }
-  }, { when: ({ agent }) => ctx.tools.get('edit', agent) !== undefined });
+  });
 }

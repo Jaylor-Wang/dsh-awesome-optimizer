@@ -153,10 +153,9 @@ export class FileMutationPolicyManager {
     }
 
     if (toolsService && typeof toolsService.get === 'function') {
-      const editTool = exec.toolSet !== undefined
-        ? toolsService.get('edit', exec.agent, exec.toolSet)
-        : toolsService.get('edit', exec.agent);
-      if (editTool === undefined) {
+      const editTool = toolsService.get('edit', exec.agent);
+      const admittedEdit = editTool !== undefined && (exec.toolStep?.declares(editTool) ?? true);
+      if (!admittedEdit) {
         return { allowed: true, reason: 'no-edit-available' };
       }
     }

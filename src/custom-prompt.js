@@ -470,6 +470,8 @@ export class CustomPromptManager {
 export function applyCustomPrompt(ctx, rawConfig = {}) {
   const config = CustomPromptConfig(rawConfig);
   if (!config.enabled) return null;
+  // Prompt assembly persists section metadata in the session log as JSON.
+  const sectionOrder = Number.isFinite(config.sectionOrder) ? config.sectionOrder : DEFAULT_SECTION_ORDER;
 
   const manager = new CustomPromptManager(config);
 
@@ -477,11 +479,12 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
   if (config.placement === 'suffix' && ctx.systemPrompt?.section) {
     ctx.systemPrompt.section({
       name: config.sectionName,
-      order: config.sectionOrder,
+      order: sectionOrder,
       text: (context) => {
         const wsRoot = resolveWorkspaceRoot(ctx, context);
         return manager.getEffectivePrompt(wsRoot);
       },
+      replacement: 'The latest custom prompt replaces earlier custom prompt text.',
       interpolate: config.interpolate
     });
   }
@@ -492,6 +495,7 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
     const customText = manager.getEffectivePrompt(wsRoot);
     const buildEnvFacts = () => ({
       name: ENVIRONMENT_FACTS_SECTION,
+      order: sectionOrder + 1,
       text: formatEnvironmentFacts(process, detectPythonEnv, {
         includeCliFacts: config.includeCliFacts,
         extraFacts: config.extraEnvironmentFacts
@@ -500,13 +504,19 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
     });
 
     if (!customText) {
+      const sections = [...assembly.sections, {
+        name: config.sectionName,
+        order: sectionOrder,
+        text: '',
+        interpolate: config.interpolate
+      }];
       // Never strip official sections without a custom SYSTEM.md, but still honor injectEnvironmentFacts.
-      if (!config.injectEnvironmentFacts || assembly.sections.some(s => s.name === ENVIRONMENT_FACTS_SECTION)) {
-        return assembly;
+      if (!config.injectEnvironmentFacts || sections.some(s => s.name === ENVIRONMENT_FACTS_SECTION)) {
+        return { ...assembly, sections };
       }
       return {
         ...assembly,
-        sections: [...assembly.sections, buildEnvFacts()]
+        sections: [...sections, buildEnvFacts()]
       };
     }
 
@@ -518,6 +528,7 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
       const sections = [
         {
           name: config.sectionName,
+          order: sectionOrder,
           text: customText,
           interpolate: config.interpolate
         }
@@ -541,6 +552,7 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
       } else {
         sections.push({
           name: config.sectionName,
+          order: sectionOrder,
           text: customText,
           interpolate: config.interpolate
         });

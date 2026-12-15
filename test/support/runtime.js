@@ -4,11 +4,12 @@ import { Context } from '@deepseek-ai/cordis';
 import AgentRegistry from '@deepseek-ai/dsh-agent';
 import OfficialLoop from '@deepseek-ai/dsh-agent-loop';
 import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm';
-import SessionStore from '@deepseek-ai/dsh-session';
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
+import SessionStore from '@deepseek-ai/dsh-session-store';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import ToolsService from '@deepseek-ai/dsh-tools';
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { normalizePath } from '../../src/runtime-policy.js';
 import optimizer from '../../src/index.js';
 
@@ -117,6 +118,7 @@ export async function createTestRuntime({
   };
 
   try {
+    await mount(SessionData);
     await mount(SessionProjectionRegistry);
     await mount(SessionStore);
     await mount(AgentRegistry);
@@ -127,7 +129,7 @@ export async function createTestRuntime({
     });
     await mount(LlmRuntime);
     await mount(ToolsService);
-    await mount(nativeExecutor);
+    await mount(nativeRegistry);
 
     const fsFixture = {
       async resolve(filePath, opts) {

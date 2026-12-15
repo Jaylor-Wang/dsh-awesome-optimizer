@@ -160,13 +160,10 @@ test('convergence system guidance follows step-level admission and composite dep
     ]
   });
   try {
-    for (const name of ['read', 'edit']) {
-      const tool = host.ctx.tools.get(name, host.agent);
-      assert.ok(tool);
-      host.agent.ctx.tools.register(tool, {
-        when: () => host.calls.some(call => call.name === 'grep')
-      });
-    }
+    const hideTools = host.agent.ctx.tools.restrict({ deny: ['read', 'edit'] });
+    host.ctx.on('session/event', (_session, event) => {
+      if (event.type === 'step/end' && event.data.step === 1) hideTools();
+    });
 
     await host.run('Locate needle.');
     assert.equal(host.errors.length, 0);
@@ -194,12 +191,16 @@ test('convergence runtime reminders use each step’s actual read and grep admis
     ]
   });
   try {
-    for (const name of ['read', 'grep']) {
-      const tool = host.ctx.tools.get(name, host.agent);
-      host.agent.ctx.tools.register(tool, {
-        when: () => name === 'read' ? host.calls.length !== 2 : host.calls.length >= 2
-      });
-    }
+    const releaseGrep = host.agent.ctx.tools.restrict({ deny: ['grep'] });
+    let releaseRead;
+    host.ctx.on('session/event', (_session, event) => {
+      if (event.type === 'step/end' && event.data.step === 2) {
+        releaseRead ??= host.agent.ctx.tools.restrict({ deny: ['read'] });
+        releaseGrep();
+      } else if (event.type === 'step/end' && event.data.step === 3) {
+        releaseRead?.();
+      }
+    });
     await host.run('Inspect needle.');
     assert.equal(host.errors.length, 0);
     assert.deepEqual(findReminderTriggerSteps(host.requests), [3, 4]);
@@ -743,9 +744,16 @@ test('failureRecovery waits for the original conditional write to be admitted ag
     }
   });
   try {
-    const write = host.ctx.tools.get('write', host.agent);
-    host.agent.ctx.tools.register(write, {
-      when: async () => host.calls.length !== 1
+    let releaseWrite;
+    let step = 0;
+    host.ctx.on('session/event', (_session, event) => {
+      if (event.type !== 'step/end') return;
+      step = event.data.step;
+      if (step === 1) {
+        releaseWrite = host.agent.ctx.tools.restrict({ deny: ['write'] });
+      } else if (step === 2) {
+        releaseWrite?.();
+      }
     });
     await host.run('Create output.txt.');
     assert.equal(host.errors.length, 0);
@@ -775,7 +783,7 @@ test('failureRecovery isolates in-flight candidates across concurrent sessions',
     tools: {
       register() {},
       get: name => (name === 'write' ? writeDef : undefined),
-      executable: name => (name === 'write' ? writeDef : undefined)
+      getAll: () => [writeDef]
     }
   };
   const service = applyFailureRecovery(ctx, { enabled: true });
@@ -795,6 +803,7 @@ test('failureRecovery isolates in-flight candidates across concurrent sessions',
     rootCallId: 'write-b',
     parent: undefined,
     name: 'write',
+    definition: writeDef,
     agent: agentB,
     signal: new AbortController().signal,
     arguments: {
@@ -861,22 +870,16 @@ test('fileMutationPolicy handles null stat, toolSet edit admission, and edit_bat
   summary = manager.getSummary(session, 1);
   assert.equal(summary.editsCount, 3);
 
-  // Respect exec.toolSet when checking whether 'edit' is admitted
-  const restrictedToolSet = new Set(['write']);
-  const toolsService = {
-    get(name, _agent, toolSet) {
-      if (toolSet) return toolSet.has(name) ? { name } : undefined;
-      return { name };
-    }
-  };
+  // Respect the model step's exact captured declaration when checking 'edit'.
+  const toolsService = { get: name => ({ name }) };
+  const restrictedToolStep = { declares: definition => definition.name !== 'edit' };
   const decision = await manager.evaluateToolExecution(session, {
     callId: 'w-large',
     name: 'write',
     agent: { session },
-    toolSet: restrictedToolSet,
+    toolStep: restrictedToolStep,
     arguments: { file_path: 'a.ts', content: 'X'.repeat(100) }
   }, toolsService, nullStatFs);
   assert.equal(decision.allowed, true);
   assert.equal(decision.reason, 'no-edit-available');
 });
-

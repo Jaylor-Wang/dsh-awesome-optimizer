@@ -131,7 +131,7 @@ export function applyPersistentEval(ctx, rawConfig = {}) {
   function canPrewarm() {
     if (!config.requireShellTool) return true;
     // On real DSH ToolsService hosts, skip spawning idle workers when bash is not registered globally.
-    if (typeof ctx.tools?.executable === 'function' && ctx.tools.get('bash') === undefined) return false;
+    if (typeof ctx.tools?.guard === 'function' && ctx.tools.get('bash') === undefined) return false;
     return true;
   }
   function prewarmSession(session) {
@@ -161,11 +161,8 @@ export function applyPersistentEval(ctx, rawConfig = {}) {
   }
 
   const register = definition => {
-    const options = config.requireShellTool
-      ? { when: ({ agent }) => ctx.tools.get('bash', agent) !== undefined }
-      : undefined;
-    ctx.tools.register(definition, options);
-    if (config.requireShellTool) requireStepTool(ctx, definition, admitted => admitted.has('bash'));
+    ctx.tools.register(definition);
+    if (config.requireShellTool) requireStepTool(ctx, definition, admitted => admitted.get('bash') !== undefined);
   };
 
   if (config.python) {

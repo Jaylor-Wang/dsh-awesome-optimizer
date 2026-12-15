@@ -79,7 +79,7 @@
 
 ## 安装与快速上手
 
-运行时 peer 依赖面向 DSH `0.2.2-rc.3`，使用与宿主兼容的 Cordis、Schemastery、LLM 和工具执行管线。
+运行时 peer 依赖支持 DSH `0.3.0-rc.1` 及后续 `0.3.x` 版本，使用与宿主兼容的 Cordis、Schemastery、LLM 和工具执行管线。
 
 ### 1. 通过 DSH 插件命令安装（推荐）
 

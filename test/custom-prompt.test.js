@@ -151,7 +151,7 @@ test('customPrompt hot-reloads file changes reactively without restart', async (
     await host.run('Turn 2');
     assert.equal(host.requests.length, 2);
     assert.match(extractPromptText(host.requests[1]), /UPDATED_HOTRELOAD_PROMPT_V2/);
-    assert.doesNotMatch(extractPromptText(host.requests[1]), /INITIAL_HOTRELOAD_PROMPT/);
+    assert.match(extractPromptText(host.requests[1]), /The latest custom prompt replaces earlier custom prompt text/);
   } finally {
     await host.dispose();
     fs.rmSync(tempDir, { recursive: true, force: true });

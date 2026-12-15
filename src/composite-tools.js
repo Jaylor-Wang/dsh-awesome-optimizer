@@ -6,6 +6,8 @@ import { truncateLongLines } from './read-guard.js';
 import { getWorkingDirectory } from './fs-preflight.js';
 import { EDIT_BATCH_TOOL, registerEditBatchTool } from './edit-batch.js';
 import { selectReadWindows } from './find-read-ranking.js';
+import { createToolExecutionSource, getStepTool } from './tool-registry-compat.js';
+import { requireStepTool } from './step-tool-admission.js';
 import {
   FindOutput, appendSearchNotices, searchStatus, splitWindows,
   readEvidenceBytes, collectReadSlice, appendReadSlices, appendMatchListing, finishFindOutput
@@ -159,7 +161,7 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
   const config = CompositeToolsConfig(rawConfig);
   if (!config.enabled) return null;
 
-  const pipeline = new ToolExecutionPipeline(ctx);
+  const pipeline = new ToolExecutionPipeline(ctx, createToolExecutionSource(ctx.tools));
   const statsBySession = new WeakMap();
 
   const stateFor = session => {
@@ -181,12 +183,11 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
   async function dispatchSubBatch(exec, calls, maxParallel) {
     const session = exec.agent?.session;
     const rootCallId = exec.rootCallId ?? exec.callId;
-    const nested = input => ({ ...input, rootCallId, parent: exec.token });
+    const nested = input => ({ ...input, rootCallId, parent: { token: exec.token, host: exec.host } });
     const audit = input => ({
       rootCallId, parentCallId: exec.callId, subCallId: input.callId,
       name: input.name, arguments: input.arguments
     });
-
     // The host scheduler owns admission order, exclusive barriers, cancellation and completion.
     // Adapt only the nested identity and event format (root step logging stays disabled).
     const stages = {
@@ -210,9 +211,9 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
       }
     };
     const batch = await executeToolBatch({
-      calls, agent: exec.agent, toolSet: exec.toolSet, signal: exec.signal,
+      calls, agent: exec.agent, toolStep: exec.toolStep, signal: exec.signal,
       maxParallelToolCalls: maxParallel
-    }, stages, () => maxParallel);
+    }, stages);
     return batch.results.map(entry => entry.result);
   }
 
@@ -374,7 +375,7 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
         );
 
         output.append(`Found retained matches across ${filesMap.size} file(s):`);
-        const canRead = contextLines > 0 && ctx.tools.get('read', exec.agent, exec.toolSet) !== undefined;
+        const canRead = contextLines > 0 && getStepTool(ctx.tools, 'read', exec.agent, exec.toolStep) !== undefined;
         if (!canRead) {
           appendMatchListing(output, rankedFiles, config.maxLineChars);
           return finishFindOutput(output, rankedFiles);
@@ -417,12 +418,17 @@ export function applyCompositeTools(ctx, rawConfig = {}) {
         appendReadSlices(output, slices, hasExplicitContext ? Infinity : config.maxDefaultContextBytes);
         return finishFindOutput(output, rankedFiles);
       }
-    }, { when: ({ agent }) => ctx.tools.get('grep', agent) !== undefined });
+    });
   }
 
   if (config.editBatch) {
     registerEditBatchTool(ctx, config, { stateFor, dispatchSubCall });
   }
+
+  const findDefinition = config.findAndRead && ctx.tools.get(FIND_AND_READ_TOOL);
+  if (findDefinition) requireStepTool(ctx, findDefinition, admitted => admitted.get('grep') !== undefined);
+  const editBatchDefinition = config.editBatch && ctx.tools.get(EDIT_BATCH_TOOL);
+  if (editBatchDefinition) requireStepTool(ctx, editBatchDefinition, admitted => admitted.get('edit') !== undefined);
 
   return {
     getStats(session) {
