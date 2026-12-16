@@ -59,6 +59,22 @@ function preserveMetadata(target, source) {
   return target;
 }
 
+// Some chat gateways omit the blank line between consecutive JSON chunks.
+// A legal multiline JSON value cannot consist of two independently valid objects.
+function splitChatEvent(raw) {
+  const lines = raw.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/);
+  if (lines.length < 2 || !lines.every(line => line.startsWith('data:'))) return null;
+  const data = lines.map(line => line.slice(5).replace(/^ /, ''));
+  try {
+    for (const [index, text] of data.entries()) {
+      if (text === '[DONE]' && index === data.length - 1) continue;
+      const event = JSON.parse(text);
+      if (!Array.isArray(event?.choices) || event.error) return null;
+    }
+  } catch { return null; }
+  return data;
+}
+
 // One transport wrapper; only fetches inside an explicitly enabled LLM scope are observed.
 function acquire() {
   if (users++ !== 0) return;
@@ -93,8 +109,8 @@ function acquire() {
         reason: !response.body ? 'no-body' : 'unsupported-content-type' });
       return response;
     }
-    const decoder = new TextDecoder();
-    let pending = '';
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let pending = Buffer.alloc(0);
     let pendingBytes = 0;
     let dropped = false;
     let lineHasContent = false;
@@ -123,40 +139,54 @@ function acquire() {
           model: identifier(event.model), systemFingerprint: identifier(event.system_fingerprint) });
       } catch { parseError = true; }
     };
-    const emitSseEvent = rawEvent => {
+    const emitSseEvent = bytes => {
+      let rawEvent;
+      try { rawEvent = decoder.decode(bytes); }
+      catch { parseError = true; return bytes; }
+      if (response.ok && record.stream === true && /[\r\n]data:/.test(rawEvent)) {
+        const parts = splitChatEvent(rawEvent);
+        if (parts) {
+          active.owner.emit({ type: 'sse-repair', request: record.request, events: parts.length });
+          for (const part of parts) observe(part);
+          return Buffer.from(rawEvent.replace(/(\r\n|\r|\n)(?=data:)/g, '$1$1'));
+        }
+      }
       const data = rawEvent.split(/\r\n|\r|\n/)
         .filter(line => line.startsWith('data:'))
         .map(line => line.slice(5).trimStart()).join('\n');
       if (data) observe(data);
+      return bytes;
     };
+    // Keep only an unfinished event across reads. Grow geometrically, not one
+    // retained network buffer per fragment, even for one-byte chunks.
     const append = bytes => {
-      pendingBytes += bytes.byteLength;
-      if (pendingBytes <= MAX_EVENT) {
-        pending += decoder.decode(bytes, { stream: true });
-        return true;
+      const size = pendingBytes + bytes.byteLength;
+      if (size > MAX_EVENT) {
+        dropped = true;
+        active.owner.emit({ type: 'capture-gap', request: record.request, reason: 'event-size-limit' });
+        return false;
       }
-      dropped = true;
-      pending = '';
-      active.owner.emit({ type: 'capture-gap', request: record.request, reason: 'event-size-limit' });
-      return false;
+      if (size > pending.length) {
+        const next = Buffer.alloc(Math.min(MAX_EVENT, Math.max(size, pending.length * 2, 1024)));
+        pending.copy(next, 0, 0, pendingBytes);
+        pending = next;
+      }
+      pending.set(bytes, pendingBytes);
+      pendingBytes = size;
+      return true;
     };
-    const inspect = bytes => {
-      if (dropped) return;
-      if (!isSse) {
-        append(bytes);
-        return;
-      }
-
+    const inspect = (bytes, controller) => {
       // Frame events on the wire before decoding or comparing their byte lengths.
       // CRLF is one line ending even when it crosses a chunk boundary.
+      // Keep contiguous unmodified events in the original network chunk.
+      let forward = 0;
       let start = 0;
       for (let i = 0; i < bytes.length; i++) {
         const byte = bytes[i];
         const continuesCr = afterCr && byte === 10;
-        const skip = continuesCr && afterBlankCr;
         afterCr = byte === 13;
+        if (continuesCr && afterBlankCr) start = i + 1;
         afterBlankCr = false;
-        if (skip) start = i + 1;
         if (continuesCr) continue;
         if (byte !== 10 && byte !== 13) {
           lineHasContent = true;
@@ -167,30 +197,47 @@ function acquire() {
           continue;
         }
 
-        if (!append(bytes.subarray(start, i))) return;
-        emitSseEvent(pending + decoder.decode());
-        pending = '';
+        const tail = bytes.subarray(start, i);
+        let frame = tail;
+        if (pendingBytes || tail.length > MAX_EVENT) {
+          if (!append(tail)) break;
+          frame = pending.subarray(0, pendingBytes);
+        }
+        const result = emitSseEvent(frame);
+        if (result !== frame || pendingBytes) {
+          if (start > forward) controller.enqueue(bytes.subarray(forward, start));
+          // Do not expose a view into the reusable pending buffer.
+          controller.enqueue(result === frame ? Buffer.from(frame) : result);
+          forward = i;
+        }
         pendingBytes = 0;
         afterBlankCr = afterCr;
         start = i + 1;
+        if (completed) { start = bytes.length; break; }
       }
-      if (start < bytes.length) append(bytes.subarray(start));
+      if (start > forward) controller.enqueue(bytes.subarray(forward, start));
+      if (start < bytes.length && (dropped || !append(bytes.subarray(start)))) {
+        if (pendingBytes) controller.enqueue(pending.subarray(0, pendingBytes));
+        pendingBytes = 0;
+        controller.enqueue(bytes.subarray(start));
+      }
     };
     const stream = response.body.pipeThrough(new TransformStream({
       transform(chunk, controller) {
-        try { if (!completed) inspect(chunk); } catch { parseError = true; }
+        if (!completed && !dropped) {
+          if (isSse) return inspect(chunk, controller);
+          append(chunk);
+        }
         controller.enqueue(chunk);
       },
-      flush() {
-        try {
-          if (!dropped && !completed) {
-            const tail = pending + decoder.decode();
-            if (tail) {
-              if (isSse) emitSseEvent(tail);
-              else observe(tail);
-            }
+      flush(controller) {
+        if (!dropped && pendingBytes) {
+          const tail = pending.subarray(0, pendingBytes);
+          if (isSse) controller.enqueue(emitSseEvent(tail));
+          else {
+            try { observe(decoder.decode(tail)); } catch { parseError = true; }
           }
-        } catch { parseError = true; }
+        }
         complete('eof');
       },
       cancel() {

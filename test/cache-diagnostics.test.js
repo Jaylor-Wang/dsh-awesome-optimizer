@@ -185,6 +185,54 @@ test('SSE DONE records the last valid cache observation once even before EOF', a
   assert.equal(records.at(-1).cacheRead.tokens, 12);
 });
 
+test('repair only missing separators between complete chat chunks, across arbitrary byte splits', async t => {
+  const saved = globalThis.fetch;
+  const records = [];
+  let chunks;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    }
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const diagnostics = new CacheDiagnostics(null, { sink: record => records.push(record) });
+  t.after(async () => { await diagnostics.dispose(); globalThis.fetch = saved; });
+  const body = JSON.stringify({ messages, stream: true });
+  const first = 'data: {"choices":[{"delta":{"role":"assistant"}}]}';
+  const second = 'data: {"choices":[{"delta":{"content":"SECRET 界"}}]}';
+  const usage = 'data: {"choices":[],"usage":{"cached_tokens":42}}';
+  const done = 'data: [DONE]';
+  const run = async (input, expected, width) => {
+    records.length = 0;
+    const bytes = Buffer.from(input);
+    chunks = [];
+    for (let i = 0; i < bytes.length; i += width) chunks.push(bytes.subarray(i, i + width));
+    for await (const response of diagnostics.wrap('stream', async function* () {
+      yield await fetch(endpoint, { body });
+    })) assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(expected));
+  };
+  for (const nl of ['\n', '\r\n', '\r']) {
+    const sep = nl + nl;
+    const prefix = ': heartbeat' + sep;
+    for (const width of [1, 7, 4096]) {
+      await run(prefix + first + nl + second + sep + usage + sep + done + sep,
+        prefix + [first, second, usage, done, ''].join(sep), width);
+      assert.deepEqual(records.filter(r => r.type === 'sse-repair').map(r => r.events), [2]);
+      assert.equal(records.at(-1).cacheRead.tokens, 42);
+      assert.equal(records.at(-1).captureGap, false);
+      assert.equal(records.at(-1).reason, 'done');
+      assert.ok(!JSON.stringify(records).includes('SECRET'));
+    }
+    await run([first, usage, done].join(nl), [first, usage, done].join(sep), 3);
+    assert.equal(records.at(-1).reason, 'done');
+  }
+  for (const input of ['data: {"choices":\ndata: []}\n\n', `${first}\ndata: {broken\n\n`,
+    `event: error\n${first}\n${second}\n\n`, `${first}\ndata: {"error":{}}\n\n`, `${first}\n\n${second}\n\n`]) {
+    await run(input, input, 2);
+    assert.ok(!records.some(r => r.type === 'sse-repair'));
+  }
+});
+
 test('HTTP diagnostics enforce byte limits per SSE event regardless of chunk boundaries', async () => {
   const saved = globalThis.fetch;
   const encoder = new TextEncoder();
