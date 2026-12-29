@@ -1,13 +1,14 @@
 import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { CONVERGENCE_SOURCE as SOURCE } from './notice-source.js';
+import { getWorkingDirectory } from './fs-preflight.js';
+import { classifyToolBehavior, isSerialExploration, progressIdentity } from './tool-behavior.js';
 
 export const name = 'agent-optimizer-convergence';
 export const inject = ['systemPrompt'];
 export { SOURCE };
 
-const SERIAL_READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep']);
-const READ_ONLY_TOOLS = new Set([...SERIAL_READ_TOOLS, 'skill']);
+const MAX_PROGRESS_IDENTITIES = 512;
 
 function readSearchGuidance({ hasRead, hasGrep }) {
   const routing = [];
@@ -42,7 +43,7 @@ export const ConvergenceConfig = z.object({
   softStepBudget: z.number().step(1).min(1).max(10000)
 });
 
-function createTurnState(turn, startSeq) {
+function createTurnState(turn) {
   return {
     turn,
     steps: 0,
@@ -57,7 +58,7 @@ function createTurnState(turn, startSeq) {
       'long-tail-stall': 0,
       periodic: 0
     },
-    startSeq,
+    progressIdentities: new Set(),
     stepFinalized: true,
     stepToolCount: 0,
     stepAllSerialRead: false,
@@ -75,10 +76,8 @@ function finalizeStepIfNeeded(state, maxRecentWindow) {
   state.stepFinalized = true;
   if (state.stepToolCount === 0) return;
 
-  if (state.stepToolCount === 1 && state.stepAllSerialRead) {
-    if (!state.stepHasError) {
-      state.consecutiveSerialReads++;
-    }
+  if (state.stepToolCount === 1 && state.stepAllSerialRead && !state.stepHasError) {
+    state.consecutiveSerialReads++;
   } else {
     state.consecutiveSerialReads = 0;
   }
@@ -108,20 +107,34 @@ function onStepStart(state, step, maxRecentWindow) {
   state.stepHasError = false;
 }
 
-function recordToolResult(state, toolName, isError, concludesTurn) {
+function recordToolResult(state, toolName, args, isError, concludesTurn, cwd, host) {
+  const behavior = classifyToolBehavior(toolName, args);
   state.stepToolCount++;
+  if (!isSerialExploration(toolName, behavior)) state.stepAllSerialRead = false;
+  if (concludesTurn === true) state.stepConcluded = true;
   if (isError) {
     state.stepHasError = true;
+    return;
   }
-  if (concludesTurn === true) {
-    state.stepConcluded = true;
-  }
-  if (!SERIAL_READ_TOOLS.has(toolName)) {
-    state.stepAllSerialRead = false;
-  }
-  if (toolName && !READ_ONLY_TOOLS.has(toolName) && !isError) {
+  if (behavior.kind === 'mutation') {
+    state.progressIdentities.clear();
     state.stepHadProgress = true;
+    return;
   }
+  if (behavior.kind === 'exploration' || behavior.kind === 'verification') {
+    const key = progressIdentity(toolName, args, cwd, host);
+    if (key === null) return;
+    if (!state.progressIdentities.delete(key)) state.stepHadProgress = true;
+    state.progressIdentities.add(key);
+    if (state.progressIdentities.size > MAX_PROGRESS_IDENTITIES) {
+      state.progressIdentities.delete(state.progressIdentities.values().next().value);
+    }
+  }
+}
+
+function replayArguments(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return undefined; }
 }
 
 function onReminderCommitted(state, event) {
@@ -171,10 +184,10 @@ function evaluateReminder(state, currentStep, config) {
     return null;
   }
 
-  if (state.consecutiveSerialReads >= config.serialReadThreshold) {
+  if (state.consecutiveSerialReads >= config.serialReadThreshold && !state.stepHadProgress) {
     return {
       signal: 'serial-exploration',
-      text: `[Step ${currentStep}: ${state.consecutiveSerialReads} consecutive single-tool reads] Batch independent checks where possible. Conclude only if criteria and verification are met.`,
+      text: `[Step ${currentStep}: repeated exploration after ${state.consecutiveSerialReads} single-tool steps] Batch independent checks where possible. Conclude only if criteria and verification are met.`,
       summary: 'Batch independent reads instead of serial single-tool exploration.'
     };
   }
@@ -184,7 +197,7 @@ function evaluateReminder(state, currentStep, config) {
   if (currentStep >= effectiveLongTailStep && state.stepsWithoutProgress >= effectiveStallSteps) {
     return {
       signal: 'long-tail-stall',
-      text: `[Step ${currentStep}: ${state.stepsWithoutProgress} steps without edits or verification] Synthesize findings, batch remaining changes or checks, and conclude only if criteria and verification are met.`,
+      text: `[Step ${currentStep}: ${state.stepsWithoutProgress} steps without new exploration, changes, or verification] Synthesize findings, batch remaining changes or checks, and conclude only if criteria and verification are met.`,
       summary: 'Synthesize findings and converge without omitting verification.'
     };
   }
@@ -207,48 +220,44 @@ export function applyConvergence(ctx, raw = {}) {
   if (!config.enabled) return null;
 
   const states = new WeakMap();
+  const replayTurn = (session, turn) => {
+    let state = null;
+    let cwd = '';
+    const calls = new Map();
+    for (const { type, data } of session.snapshotEvents?.() ?? []) {
+      if (type === 'workspace-root/change') {
+        cwd = data?.host?.cwd ?? data?.cwd ?? '';
+      } else if (type === 'turn/start') {
+        if (state) break;
+        if (data?.turn === turn) state = createTurnState(turn);
+      } else if (!state) continue;
+      else if (type === 'turn/end' && data?.turn === turn) {
+        finalizeStepIfNeeded(state, config.stallStepsThreshold);
+        break;
+      } else if (type === 'step/start' && data?.turn === turn) {
+        calls.clear();
+        onStepStart(state, data.step, config.stallStepsThreshold);
+      } else if (type === 'tool/call' && data?.turn === turn && data.callId) {
+        calls.set(data.callId, data);
+      } else if (type === 'tool/result' && data?.turn === turn) {
+        const call = calls.get(data.message?.toolCallId ?? data.message?.source?.callId ?? data.message?.callId);
+        const isError = Boolean(data.message?.isError || data.isError || data.error);
+        recordToolResult(state, call?.name ?? data.name, replayArguments(call?.arguments), isError,
+          data.concludesTurn === true, cwd, call?.host);
+      } else if (type === 'step/end' && data?.turn === turn) {
+        finalizeStepIfNeeded(state, config.stallStepsThreshold);
+      } else if (type === 'user/message' && data?.source?.kind === SOURCE) {
+        onReminderCommitted(state, { data });
+      }
+    }
+    return state;
+  };
   const stateFor = (session, turn) => {
     if (!session) return null;
-    let state = states.get(session);
-    if (!state || state.turn !== turn) {
-      state = createTurnState(turn);
-      if (typeof session.snapshotEvents === 'function') {
-        let inTargetTurn = false;
-        const callNames = new Map();
-        for (const event of session.snapshotEvents()) {
-          if (event.type === 'turn/start') {
-            if (event.data?.turn === turn) {
-              inTargetTurn = true;
-              state.startSeq = event.seq;
-            } else if (inTargetTurn) {
-              inTargetTurn = false;
-            }
-            continue;
-          }
-          if (!inTargetTurn) continue;
-          if (event.type === 'turn/end' && event.data?.turn === turn) {
-            finalizeStepIfNeeded(state, config.stallStepsThreshold);
-            inTargetTurn = false;
-            continue;
-          }
-          if (event.type === 'step/start' && event.data?.turn === turn) {
-            onStepStart(state, event.data.step, config.stallStepsThreshold);
-          } else if (event.type === 'tool/call' && event.data?.turn === turn && event.data?.callId) {
-            callNames.set(event.data.callId, event.data.name);
-          } else if (event.type === 'tool/result' && event.data?.turn === turn) {
-            const callId = event.data?.message?.callId;
-            const toolName = (callId ? callNames.get(callId) : undefined) ?? event.data?.name;
-            const isError = Boolean(event.data?.message?.isError || event.data?.isError || event.data?.error);
-            recordToolResult(state, toolName, isError, event.data?.concludesTurn === true);
-          } else if (event.type === 'step/end' && event.data?.turn === turn) {
-            finalizeStepIfNeeded(state, config.stallStepsThreshold);
-          } else if (event.type === 'user/message' && event.data?.source?.kind === SOURCE) {
-            onReminderCommitted(state, event);
-          }
-        }
-      }
-      states.set(session, state);
-    }
+    const current = states.get(session);
+    if (current?.turn === turn) return current;
+    const state = replayTurn(session, turn) ?? createTurnState(turn);
+    states.set(session, state);
     return state;
   };
 
@@ -263,7 +272,7 @@ export function applyConvergence(ctx, raw = {}) {
 
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
-      states.set(session, createTurnState(event.data.turn, event.seq));
+      states.set(session, createTurnState(event.data.turn));
       return;
     }
     const state = states.get(session);
@@ -292,8 +301,11 @@ export function applyConvergence(ctx, raw = {}) {
     recordToolResult(
       state,
       exec.name,
+      exec.arguments,
       Boolean(result?.isError || result?.error),
-      result?.concludesTurn === true
+      result?.concludesTurn === true,
+      getWorkingDirectory(ctx, exec.agent.session),
+      exec.host
     );
   });
 
@@ -330,7 +342,8 @@ export function applyConvergence(ctx, raw = {}) {
 
   return {
     getSummary(session, turn) {
-      const state = session ? (turn !== undefined ? stateFor(session, turn) : states.get(session)) : null;
+      const current = session ? states.get(session) : null;
+      const state = !session || turn === undefined || current?.turn === turn ? current : replayTurn(session, turn);
       return {
         steps: state?.steps ?? 0,
         reminded: Boolean(state?.reminded),

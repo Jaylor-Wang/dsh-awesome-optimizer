@@ -51,12 +51,11 @@ test('adaptive convergence detects serial reads and enforces cooldown', async ()
       [call('s1', 'read', { file_path: 'a.txt' })],
       [call('s2', 'read', { file_path: 'b.txt' })],
       [call('s3', 'read', { file_path: 'c.txt' })],
-      // Step 4: 3 consecutive single-tool reads -> serial-exploration #1
+      // A new file still counts as progress after three consecutive reads.
       [call('s4', 'read', { file_path: 'd.txt' })],
-      // Step 5 & 6: suppressed by cooldownSteps (4 + 3 = 7)
+      // Revisit known files. The first reminder enters the next step.
       [call('s5', 'read', { file_path: 'a.txt' })],
       [call('s6', 'read', { file_path: 'b.txt' })],
-      // Step 7: cooldown elapsed (6 consecutive serial reads) -> serial-exploration #2
       [call('s7', 'read', { file_path: 'c.txt' })],
       [call('s8', 'read', { file_path: 'd.txt' })],
       [call('s9', 'read', { file_path: 'a.txt' })],
@@ -77,17 +76,17 @@ test('adaptive convergence detects serial reads and enforces cooldown', async ()
 
     const reminders = findConvergenceEvents(host.events);
     assert.equal(reminders.length, 2);
-    assert.deepEqual(findReminderTriggerSteps(host.requests), [4, 7]);
+    assert.deepEqual(findReminderTriggerSteps(host.requests), [6, 9]);
     assert.equal(reminders[0].data.source.signal, 'serial-exploration');
     const text = reminders[0].data.content[0].text;
-    assert.ok(text.startsWith('[Step 4: 3 consecutive single-tool reads] Batch independent checks'));
+    assert.ok(text.startsWith('[Step 6: repeated exploration after 5 single-tool steps] Batch independent checks'));
     assert.match(text, /Conclude only if criteria and verification are met\./);
-    assert.match(reminders[1].data.content[0].text, /^\[Step 7: 6 consecutive single-tool reads\]/);
+    assert.match(reminders[1].data.content[0].text, /^\[Step 9: repeated exploration after 8 single-tool steps\]/);
 
     const summary = host.ctx.get('convergenceGuidance').getSummary(host.agent.session);
     assert.equal(summary.reminded, true);
     assert.equal(summary.remindersSent, 2);
-    assert.equal(summary.lastReminderStep, 7);
+    assert.equal(summary.lastReminderStep, 9);
     assert.equal(summary.lastSignal, 'serial-exploration');
     assert.equal(summary.signals['serial-exploration'], 2);
     assert.equal(summary.signals['long-tail-stall'], 0);
@@ -162,9 +161,8 @@ test('runtime reminders stay tool-neutral when step restrictions change', async 
     });
     await host.run('Inspect needle.');
     assert.equal(host.errors.length, 0);
-    assert.deepEqual(findReminderTriggerSteps(host.requests), [3, 4]);
-    const [grepOnly, both] = findConvergenceEvents(host.events).map(event => event.data.content[0].text);
-    for (const notice of [grepOnly, both]) {
+    assert.deepEqual(findReminderTriggerSteps(host.requests), [3]);
+    for (const notice of findConvergenceEvents(host.events).map(event => event.data.content[0].text)) {
       assert.match(notice, /Batch independent checks/);
       assert.doesNotMatch(notice, /Use grep|independent read calls/);
     }
@@ -189,8 +187,7 @@ test('adaptive convergence detects long-tail stall, stays silent on healthy acti
       }
     },
     script: [
-      ...['alpha', 'beta', 'alpha', 'beta', 'alpha'].map((pattern, i) => [call('f' + i, 'grep', { pattern })]),
-      // Step 6: >= longTailStepThreshold(6) and stepsWithoutProgress(5) >= stallStepsThreshold(4) -> long-tail-stall!
+      ...['alpha', 'alpha', 'alpha', 'alpha', 'alpha'].map((pattern, i) => [call('f' + i, 'grep', { pattern })]),
       [call('e1', 'edit', { file_path: 'src.js', old_string: 'alpha = 1', new_string: 'alpha = 9' })],
       // Step 7..9: edit reset stepsWithoutProgress -> silent
       [call('f6', 'grep', { pattern: 'alpha' })],
@@ -206,12 +203,12 @@ test('adaptive convergence detects long-tail stall, stays silent on healthy acti
     assert.equal(reminders.length, 1);
     assert.deepEqual(findReminderTriggerSteps(stallHost.requests), [6]);
     assert.equal(reminders[0].data.source.signal, 'long-tail-stall');
-    assert.match(reminders[0].data.content[0].text, /^\[Step 6: 5 steps without edits or verification\] Synthesize findings/);
+    assert.match(reminders[0].data.content[0].text, /^\[Step 6: 4 steps without new exploration, changes, or verification\] Synthesize findings/);
 
     const summary = stallHost.ctx.get('convergenceGuidance').getSummary(stallHost.agent.session);
     assert.equal(summary.signals['long-tail-stall'], 1);
     assert.equal(summary.signals['serial-exploration'], 0);
-    assert.equal(summary.stepsWithoutProgress, 2);
+    assert.equal(summary.stepsWithoutProgress, 0);
   } finally {
     await stallHost.dispose();
   }
@@ -384,13 +381,13 @@ test('periodic convergence respects softStepBudget, suppresses only the step aft
     },
     script: [
       [call('ae1', 'read', { file_path: 'a.txt' })],
-      [call('ae2', 'read', { file_path: 'b.txt' })],
-      // Step 3: 2 consecutive serial reads -> serial-exploration #1, then step 3 itself fails
+      [call('ae2', 'read', { file_path: 'a.txt' })],
+      // The repeated read triggers the first notice before the failing step.
       [call('ae3', 'read', { file_path: 'missing.txt' })],
       // Step 4: suppressed by step 3 error + cooldown (3 + 3 = 6)
       [call('ae4', 'read', { file_path: 'a.txt' })],
       // Step 5: suppressed by cooldown
-      [call('ae5', 'read', { file_path: 'b.txt' })],
+      [call('ae5', 'read', { file_path: 'a.txt' })],
       // Step 6: cooldown elapsed -> serial-exploration #2
       [{ type: 'text', text: 'Recovered and done.' }]
     ]
@@ -402,6 +399,47 @@ test('periodic convergence respects softStepBudget, suppresses only the step aft
     assert.deepEqual(findReminderTriggerSteps(adaptiveErrHost.requests), [3, 6]);
   } finally {
     await adaptiveErrHost.dispose();
+  }
+});
+
+test('historical and missing summaries leave active convergence state intact', async () => {
+  const host = await createTestRuntime({
+    files: { 'a.txt': 'one\ntwo\nthree' },
+    optimizerConfig: { convergence: { serialReadThreshold: 2, cooldownSteps: 4 } },
+    script: [
+      [call('r1', 'read', { file_path: 'a.txt', offset: 1, limit: 1 })],
+      [{ type: 'text', text: 'First turn done.' }],
+      [call('r2', 'read', { file_path: 'a.txt', limit: 1 })],
+      [call('r3', 'read', { file_path: 'a.txt', offset: 2, limit: 1 })],
+      [call('r4', 'read', { file_path: 'a.txt', offset: 2, limit: 1 })],
+      [{ type: 'text', text: 'Second turn done.' }]
+    ]
+  });
+  try {
+    await host.run('Read the first line.');
+    const service = host.ctx.get('convergenceGuidance');
+    const session = host.agent.session;
+    const firstTurn = host.telemetry.getSummary(session).turn;
+    const historical = service.getSummary(session);
+    const queries = [];
+    host.ctx.on('session/event', (_session, event) => {
+      if (event.type !== 'step/end' || event.data.turn === firstTurn) return;
+      const before = service.getSummary(session);
+      queries.push({ before, old: service.getSummary(session, firstTurn),
+        missing: service.getSummary(session, firstTurn + 100), after: service.getSummary(session) });
+    });
+    await host.run('Read two ranges and then revisit the second.');
+    assert.ok(queries.length >= 3);
+    for (const query of queries) {
+      assert.deepEqual(query.old, historical);
+      assert.equal(query.missing.steps, 0);
+      assert.deepEqual(query.after, query.before);
+    }
+    assert.deepEqual(host.errors, []);
+    assert.equal(service.getSummary(session).remindersSent, 1);
+    assert.match(findConvergenceEvents(host.events)[0].data.content[0].text, /^\[Step 4: repeated exploration/);
+  } finally {
+    await host.dispose();
   }
 });
 

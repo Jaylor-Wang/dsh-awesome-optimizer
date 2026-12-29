@@ -6,7 +6,8 @@ export const TelemetryConfig = z.object({
   enabled: z.boolean().default(true),
   trackStreams: z.boolean().default(true),
   onTurnSummary: z.any(),
-  cacheDiagnosticsPath: z.string()
+  cacheDiagnosticsPath: z.string(),
+  repairMalformedSse: z.boolean().default(false)
 });
 
 function emptyPrefixStats() {
@@ -397,13 +398,19 @@ export function applyTelemetry(ctx, rawConfig = {}) {
   if (!config.enabled) return null;
 
   const manager = new AgentTelemetryManager(ctx, config);
-  if (config.cacheDiagnosticsPath) {
+  if (config.cacheDiagnosticsPath || config.repairMalformedSse) {
     const warn = reason => { try { ctx.logger?.warn?.(`Cache diagnostics disabled: ${reason}`); } catch {} };
-    try {
-      const diagnostics = new CacheDiagnostics(config.cacheDiagnosticsPath, { onStop: warn });
+    const install = path => {
+      const diagnostics = new CacheDiagnostics(path, { onStop: warn, repairMalformedSse: config.repairMalformedSse });
       ctx.on('llm/stream', (options, next) => diagnostics.wrap(options?.sessionId, next, options?.purpose));
       ctx.on('dispose', () => diagnostics.dispose());
-    } catch { warn('initialization-failed'); }
+    };
+    try {
+      install(config.cacheDiagnosticsPath || undefined);
+    } catch {
+      warn('initialization-failed');
+      if (config.cacheDiagnosticsPath && config.repairMalformedSse) install(undefined);
+    }
   }
 
   ctx.on('session/event', (session, event) => {

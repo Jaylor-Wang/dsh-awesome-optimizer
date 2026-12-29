@@ -33,7 +33,7 @@ function fixture(config = {}) {
     reads: () => readCount, stats: () => statCount,
     useBackend(next) { backend = next; },
     change(nextContent, nextVersion = version, nextKey = key) { content = nextContent; version = nextVersion; key = nextKey; },
-    mutate: name => hooks.get('tools/post-execute')({ name, agent: { session } }, {}, async () => undefined)
+    mutate: (name, args, result = {}) => hooks.get('tools/post-execute')({ name, arguments: args, agent: { session } }, result, async () => undefined)
   };
 }
 
@@ -79,6 +79,23 @@ test('cache cannot hide stat denial or survive local mutations', async () => {
   assert.equal(stats.outlineCacheLookups, 5);
   assert.equal(stats.outlineCacheMisses, 5);
   assert.equal(stats.outlineCacheInvalidations, 4);
+});
+
+test('literal ast-grep queries retain cached outlines but still check the file version', async () => {
+  const host = fixture();
+  await host.inspect();
+  await host.mutate('bash', { command: 'ast-grep outline --view digest src/' });
+  await host.mutate('bash', { command: "ast-grep run -l ts -p 'console.log($$$ARGS)' src/" }, { isError: true });
+  await host.inspect();
+  assert.equal(host.reads(), 1);
+  assert.equal(host.stats(), 3);
+  assert.equal(host.guard.getStats(host.session).outlineCacheHits, 1);
+  host.change('head\nexport function changed() {}', 'v2');
+  assert.match(await host.inspect(), /changed/);
+  await host.mutate('bash', { command: 'ast-grep outline src/ > outline.txt' }, { isError: true });
+  await host.inspect();
+  assert.equal(host.reads(), 3);
+  assert.equal(host.guard.getStats(host.session).outlineCacheInvalidations, 1);
 });
 
 test('cache rejects a version race and invalidation during an in-flight read', async () => {

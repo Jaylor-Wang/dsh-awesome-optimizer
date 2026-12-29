@@ -14,6 +14,7 @@ import LocalFileSystem from '@deepseek-ai/dsh-fs-local';
 import * as nativeFsTools from '@deepseek-ai/dsh-tool-fs';
 import { normalizePath } from '../../src/runtime-policy.js';
 import optimizer from '../../src/index.js';
+import telemetry from '../../src/telemetry.js';
 
 export const userMessage = text => createUserMessage({
   content: [{ type: 'text', text }],
@@ -98,7 +99,9 @@ export async function createTestRuntime({
   workingDirectory,
   executionHost,
   nativeFsConfig,
-  agentOptions
+  agentOptions,
+  adapter,
+  standaloneTelemetry = false
 } = {}) {
   const ctx = new Context();
   const fibers = [];
@@ -177,7 +180,7 @@ export async function createTestRuntime({
     ctx.on('agent/error', ({ error }) => owner.errors.push(error));
     ctx.on('session/event', (_session, event) => owner.events.push(event));
 
-    ctx.llm.registerAdapter(['offline'], new ScriptedAdapter(owner, script));
+    ctx.llm.registerAdapter([agentOptions?.provider ?? 'offline'], adapter ?? new ScriptedAdapter(owner, script));
 
     if (nativeFsConfig) await mount(nativeFsTools, { readImage: false, ...nativeFsConfig });
 
@@ -325,8 +328,10 @@ export async function createTestRuntime({
     // Mount our non-invasive optimizer plugin
     await mount(optimizer, {
       enabled: optimizerEnabled,
-      ...optimizerConfig
+      ...optimizerConfig,
+      ...(standaloneTelemetry ? { telemetry: { enabled: false } } : {})
     });
+    if (standaloneTelemetry) await mount(telemetry);
 
     owner.telemetry = ctx.get('agentTelemetry');
     owner.runtimePolicy = ctx.get('runtimePolicy');

@@ -72,12 +72,16 @@ dsh plugin --profile web add dsh-awesome-optimizer
 
 - **提示词 `/custom-prompt`**：默认追加全局 `$DSH_HOME/SYSTEM.md`（通常为 `~/.dsh/SYSTEM.md`）及当前本地工作区的 `.dsh/SYSTEM.md`，支持 `concat`、`workspace-override`、`global-only`、`workspace-only` 与热更新。远程会话不读取本地检出目录的规则。`injectEnvironmentFacts` 默认关闭。显式设置 `replace-all` 可过滤新组装中的非优化器章节，不会清除该会话已经提交的系统消息。只在可信工作区启用工作区规则。
 - **运行与文件策略 `/policy`、`/mutation-policy`**：完整插件共用一组事件监听，先检查运行策略，再检查写入。两者各自支持 `off`、`observe`、`enforce`。运行策略默认强制执行，拦截无进展的重复失败（默认 2 次）、超长命令（4096 字节）和内联脚本（512 字节），限制串联发布和 Playwright 文件协议。`disallowChainedHeavyCommands: true` 还会限制测试和构建串联。文件策略默认仅观察；改为 `enforce` 后，在可编辑时阻止对已存在文件的大体积全量写入（默认 8192 字节）。策略不能替代宿主权限控制。
-- **读取 `/read-guard`**：截断超长行，对支持的语言提供未读部分大纲。先通过宿主文件服务检查路径、文件大小和访问权限，默认检查上限 512 KiB。`astOutline: auto` 对常规文件使用词法分析，必要时将经过检查的内容通过 stdin 交给 ast-grep；可设 `off` 或 `always`。默认超时 750 ms，输出上限 256 KiB，失败时回退词法分析。大纲缓存按会话、后端、文件身份、语言与版本隔离，默认 32 项、256 KiB；写入、编辑、补丁和 Shell 执行会使其失效。`outlineCacheHitRate` 与上游模型缓存命中率不同。
+- **读取 `/read-guard`**：截断超长行，对支持的语言提供未读部分大纲。先通过宿主文件服务检查路径、文件大小和访问权限，默认检查上限 512 KiB。`astOutline: auto` 对常规文件使用词法分析，必要时将经过检查的内容通过 stdin 交给 ast-grep；可设 `off` 或 `always`。默认超时 750 ms，输出上限 256 KiB，失败时回退词法分析。大纲缓存按会话、后端、文件身份、语言与版本隔离，默认 32 项、256 KiB。写入、编辑、补丁和可能修改文件的命令会使其失效。`outlineCacheHitRate` 与上游模型缓存命中率不同。
 - **编辑 `/edit-recovery`**：原生 `edit` 匹配失败时附加有行号的附近内容或歧义提示，不自动修改文件。远程工具调用不会触发本地大纲读取、编辑恢复读取或文件改写检查，原生工具仍使用宿主自身的权限策略。
-- **收敛 `/convergence`**：仅引导使用原生工具，不修改准入。默认 `adaptive` 在连续 4 步单工具读取或长尾停滞（第 12 步起、连续 6 步无进展）时提醒；冷却 6 步，每轮最多 4 次。也支持 `periodic`。`injectGuidance: false` 可关闭静态指引而保留提醒。
+- **收敛 `/convergence`**：仅引导使用原生工具。新的文件范围和搜索查询计为探索进展。默认 `adaptive` 在连续 4 步单工具探索且最近一步为重复查询时提醒，也会在第 12 步起连续 6 步无进展时提醒。成功编辑后，读过的范围可以重新计为进展。默认冷却 6 步，每轮最多 4 次。也支持 `periodic`。`injectGuidance: false` 可关闭静态指引而保留提醒。查询历史摘要不会修改活动轮次状态。
 - **遥测 `/telemetry`**：记录请求、首字延迟、工具批次、Token 用量与缓存覆盖率。`prefixStats` 按 DSH 的 `purpose` 区分主对话与辅助请求，`prefixChanges` 仅统计主对话。`cacheReadGaps` 区分未收到用量和缺少有效缓存计数，均不视为零命中。`getSummary(session, turn)` 只读最近跟踪的轮次，`compareTurnSummaries` 比较两次结果。未挂载的可选模块统计为 `null`。
 
 ## 本地验证
+
+识别为只读的 `ast-grep outline` 和 `ast-grep run` 单条查询保留大纲缓存及此前的失败记录。命中缓存仍检查文件访问权限和版本。写入、改写、重定向和无法明确识别的操作仍会使缓存失效。
+
+SSE 修复默认关闭。网关需要兼容修复时，可设置 `telemetry.repairMalformedSse: true`。HTTP 诊断日志可独立配置。
 
 使用兼容的 DSH 宿主、TypeScript 和支持 `outline --stdin --json` 的 ast-grep。测试使用离线适配器，不发起付费推理请求。
 
@@ -86,6 +90,7 @@ npm run setup:local
 npm test
 npm run typecheck
 npm run benchmark:outline
+npm run benchmark:tasks
 ```
 
-[大纲基准说明](outline-benchmark.md) · [MIT 许可证](LICENSE)
+[大纲基准说明](outline-benchmark.md) · [任务 A/B 基准](task-benchmark.md) · [MIT 许可证](LICENSE)

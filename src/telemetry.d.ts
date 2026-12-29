@@ -11,6 +11,8 @@ export interface TelemetryOptions {
   trackStreams?: boolean;
   /** Absolute HTTP diagnostics JSONL path; one active file and one .1 archive, 8 MiB each. */
   cacheDiagnosticsPath?: string;
+  /** Opt-in repair for malformed chat SSE separators. Works without HTTP logging. */
+  repairMalformedSse?: boolean;
   /** Called at turn end. The loop does not await it, and callback failures are ignored. */
   onTurnSummary?: (summary: TurnTelemetrySummary, session: unknown) => void;
 }

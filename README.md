@@ -72,12 +72,16 @@ The standalone entry does not import convergence, the LLM runtime or a tool pipe
 
 - **Prompts `/custom-prompt`**: appends global `$DSH_HOME/SYSTEM.md` (normally `~/.dsh/SYSTEM.md`) and the active local workspace's `.dsh/SYSTEM.md` by default. Supports `concat`, `workspace-override`, `global-only`, `workspace-only` and hot reload. Remote sessions do not read the local checkout's prompt. `injectEnvironmentFacts` is opt-in. Use `replace-all` explicitly to filter non-optimizer sections from new assemblies; it does not clear system text already committed to a session. Only enable workspace prompts for trusted repositories.
 - **Policies `/policy`, `/mutation-policy`**: the bundle shares one set of event listeners and runs runtime checks before write checks. Both policies independently support `off`, `observe` and `enforce`. Runtime enforcement defaults to a no-progress threshold of two failures, a 4096-byte command limit and a 512-byte inline script limit. It also guards against chained publishing and Playwright file URLs. Set `disallowChainedHeavyCommands: true` to restrict test and build chains. File mutation defaults to observation; enforcement blocks large full writes to existing files when editing is available (8192-byte threshold). These are not a substitute for host permissions.
-- **Reading `/read-guard`**: trims long lines and provides outlines for the unread tail of supported files. Host filesystem preflight checks access and size (512 KiB by default). `astOutline: auto` uses lexical analysis for ordinary files and feeds authorized snapshots to ast-grep over stdin when needed. `off` and `always` are available. Defaults: 750 ms timeout, 256 KiB output limit, lexical fallback on failure. The outline cache isolates sessions, backends, file identities, languages and versions. Defaults: 32 entries and 256 KiB. Writes, edits, patches and shell execution invalidate it. `outlineCacheHitRate` is separate from provider prompt caching.
+- **Reading `/read-guard`**: trims long lines and provides outlines for the unread tail of supported files. Host filesystem preflight checks access and size (512 KiB by default). `astOutline: auto` uses lexical analysis for ordinary files and feeds authorized snapshots to ast-grep over stdin when needed. `off` and `always` are available. Defaults: 750 ms timeout, 256 KiB output limit, lexical fallback on failure. The outline cache isolates sessions, backends, file identities, languages and versions. Defaults: 32 entries and 256 KiB. Writes, edits, patches and potentially mutating commands invalidate it. `outlineCacheHitRate` is separate from provider prompt caching.
 - **Editing `/edit-recovery`**: adds nearby numbered context or ambiguity hints to failed native `edit` matches, without changing files automatically. Remote tool calls never trigger local tail reads, edit-recovery reads or file-mutation checks; native tools still apply their own host policy.
-- **Convergence `/convergence`**: native-tool guidance only, no admission changes. The default `adaptive` mode notices four consecutive single-tool reads or a stall (step 12 onward, six steps without progress). Default cooldown: six steps, at most four notices per turn. `periodic` is also available. Set `injectGuidance: false` to omit static guidance but keep reminders.
+- **Convergence `/convergence`**: native-tool guidance only. New file ranges and search queries count as exploration progress. By default, `adaptive` reminds after four serial exploration steps if the latest repeats a known query, or from step 12 after six steps without progress. Successful edits start a new exploration window. Default cooldown: six steps, at most four notices per turn. `periodic` is also available. Set `injectGuidance: false` to omit static guidance but keep reminders. Historical convergence summaries do not change active turn state.
 - **Telemetry `/telemetry`**: tracks requests, TTFT, tool batches, token use and cache reporting coverage. `prefixStats` separates main and auxiliary requests by DSH purpose; `prefixChanges` counts main changes only. `cacheReadGaps` distinguishes missing usage from missing valid cache counters; neither means zero hits. `getSummary(session, turn)` reads the latest tracked turn without changing it. `compareTurnSummaries` compares two results. Statistics for absent optional services are `null`.
 
 ## Local verification
+
+Recognized literal `ast-grep outline` and `ast-grep run` queries preserve the outline cache and prior failure history. Outline cache hits still check file access and version. Writes, rewrites, shell redirections and unrecognized operations remain conservatively invalidating.
+
+SSE repair defaults to off. Enable `telemetry.repairMalformedSse: true` if a gateway requires the compatibility fix. HTTP logging remains independently configurable.
 
 Use a compatible DSH host, TypeScript and ast-grep with `outline --stdin --json` support. Integration tests use an offline adapter and do not send paid inference requests.
 
@@ -86,6 +90,7 @@ npm run setup:local
 npm test
 npm run typecheck
 npm run benchmark:outline
+npm run benchmark:tasks
 ```
 
-[Outline benchmark](outline-benchmark.md) · [MIT license](LICENSE)
+[Outline benchmark](outline-benchmark.md) · [Task A/B benchmark](task-benchmark.md) · [MIT license](LICENSE)

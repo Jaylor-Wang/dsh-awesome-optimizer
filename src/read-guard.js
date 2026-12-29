@@ -3,6 +3,7 @@ import z from '@deepseek-ai/schemastery';
 import { extractCodeOutline, formatCodeOutline, formatOutlineEntries, supportsCodeOutline } from './code-outline.js';
 import { buildAdaptiveOutline } from './ast-outline.js';
 import { OutlineCache } from './outline-cache.js';
+import { classifyToolBehavior } from './tool-behavior.js';
 import {
   UNAVAILABLE_FS,
   getFsService,
@@ -13,13 +14,6 @@ import {
 
 export { extractCodeOutline, formatCodeOutline };
 export const READ_GUARD_SOURCE = 'optimizer-read-guard';
-
-const INVALIDATING_TOOLS = new Set([
-  'write',
-  'edit',
-  'apply_patch',
-  'bash'
-]);
 
 export const ReadGuardConfig = z.object({
   enabled: z.boolean().default(true),
@@ -242,7 +236,7 @@ export function applyReadGuard(ctx, rawConfig = {}) {
     const session = exec.agent?.session;
     if (disposed || (session && disposedSessions.has(session))) return decision;
     // Invalidate even after a potentially partial native mutation.
-    if (INVALIDATING_TOOLS.has(exec?.name)) {
+    if (classifyToolBehavior(exec?.name, exec?.arguments).mayMutate) {
       if (clearCaches(session)) {
         const stats = statsFor(session);
         if (stats) stats.outlineCacheInvalidations++;

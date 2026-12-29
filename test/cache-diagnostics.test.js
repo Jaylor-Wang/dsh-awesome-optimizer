@@ -83,6 +83,48 @@ test('telemetry installs the opt-in observer and persists redacted JSON diagnost
 });
 
 const endpoint = 'https://example.invalid/v1/chat/completions';
+
+test('HTTP diagnostics forward original SSE chunks by default and repair can run without a log', async t => {
+  const file = rotationFixture(t);
+  const saved = globalThis.fetch;
+  const first = 'data: {"choices":[]}\n';
+  const last = 'data: [DONE]\n\n';
+  const encoder = new TextEncoder();
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(first));
+      controller.enqueue(encoder.encode(last));
+      controller.close();
+    }
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  try {
+    for (const config of [
+      { cacheDiagnosticsPath: file },
+      { repairMalformedSse: true },
+      { repairMalformedSse: true, cacheDiagnosticsPath: 'relative.jsonl' }
+    ]) {
+      const hooks = new Map();
+      applyTelemetry({ on: (event, hook) => hooks.set(event, hook) }, { trackStreams: false, ...config });
+      try {
+        const chunks = [];
+        const stream = hooks.get('llm/stream')({ sessionId: 'test' }, async function* () {
+          yield await fetch(endpoint, { body: JSON.stringify({ messages, stream: true }) });
+        });
+        for await (const response of stream) {
+          for await (const chunk of response.body) chunks.push(new TextDecoder().decode(chunk));
+        }
+        if (config.repairMalformedSse) assert.equal(chunks.join(''), first + '\n' + last);
+        else assert.deepEqual(chunks, [first, last]);
+      } finally {
+        await hooks.get('dispose')();
+      }
+    }
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /sse-repair/);
+    assert.deepEqual(readdirSync(path.dirname(file)), ['cache.jsonl']);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
 const messages = [{ role: 'user', content: 'SECRET PROMPT' }];
 
 test('HTTP zero remains visible when the adapter omits the same counter in the turn summary', async () => {
@@ -195,7 +237,7 @@ test('repair only missing separators between complete chat chunks, across arbitr
       controller.close();
     }
   }), { headers: { 'content-type': 'text/event-stream' } });
-  const diagnostics = new CacheDiagnostics(null, { sink: record => records.push(record) });
+  const diagnostics = new CacheDiagnostics(null, { repairMalformedSse: true, sink: record => records.push(record) });
   t.after(async () => { await diagnostics.dispose(); globalThis.fetch = saved; });
   const body = JSON.stringify({ messages, stream: true });
   const first = 'data: {"choices":[{"delta":{"role":"assistant"}}]}';

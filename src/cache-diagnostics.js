@@ -82,7 +82,7 @@ function acquire() {
   const delegate = originalFetch;
   wrappedFetch = async function (input, init) {
     const active = scope.getStore();
-    if (!active || active.owner.closed || active.owner.stopped) return delegate(input, init);
+    if (!active || active.owner.closed || (active.owner.stopped && !active.owner.repairMalformedSse)) return delegate(input, init);
     let record;
     try {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -104,6 +104,8 @@ function acquire() {
       requestId: identifier(response.headers.get('x-request-id') ?? response.headers.get('request-id')) });
     const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
     const isSse = contentType.includes('text/event-stream');
+    const repair = active.owner.repairMalformedSse && isSse && response.ok && record.stream === true;
+    if (!repair && !active.owner.observing) return response;
     if (!response.body || (!isSse && !contentType.includes('application/json'))) {
       active.owner.emit({ type: 'capture-gap', request: record.request,
         reason: !response.body ? 'no-body' : 'unsupported-content-type' });
@@ -143,7 +145,7 @@ function acquire() {
       let rawEvent;
       try { rawEvent = decoder.decode(bytes); }
       catch { parseError = true; return bytes; }
-      if (response.ok && record.stream === true && /[\r\n]data:/.test(rawEvent)) {
+      if (repair && /[\r\n]data:/.test(rawEvent)) {
         const parts = splitChatEvent(rawEvent);
         if (parts) {
           active.owner.emit({ type: 'sse-repair', request: record.request, events: parts.length });
@@ -204,7 +206,7 @@ function acquire() {
           frame = pending.subarray(0, pendingBytes);
         }
         const result = emitSseEvent(frame);
-        if (result !== frame || pendingBytes) {
+        if (controller && (result !== frame || pendingBytes)) {
           if (start > forward) controller.enqueue(bytes.subarray(forward, start));
           // Do not expose a view into the reusable pending buffer.
           controller.enqueue(result === frame ? Buffer.from(frame) : result);
@@ -215,25 +217,29 @@ function acquire() {
         start = i + 1;
         if (completed) { start = bytes.length; break; }
       }
-      if (start > forward) controller.enqueue(bytes.subarray(forward, start));
+      if (controller && start > forward) controller.enqueue(bytes.subarray(forward, start));
       if (start < bytes.length && (dropped || !append(bytes.subarray(start)))) {
-        if (pendingBytes) controller.enqueue(pending.subarray(0, pendingBytes));
+        if (pendingBytes) controller?.enqueue(pending.subarray(0, pendingBytes));
         pendingBytes = 0;
-        controller.enqueue(bytes.subarray(start));
+        controller?.enqueue(bytes.subarray(start));
       }
     };
     const stream = response.body.pipeThrough(new TransformStream({
       transform(chunk, controller) {
         if (!completed && !dropped) {
-          if (isSse) return inspect(chunk, controller);
-          append(chunk);
+          if (isSse && repair) return inspect(chunk, controller);
+          if (isSse) inspect(chunk);
+          else append(chunk);
         }
         controller.enqueue(chunk);
       },
       flush(controller) {
         if (!dropped && pendingBytes) {
           const tail = pending.subarray(0, pendingBytes);
-          if (isSse) controller.enqueue(emitSseEvent(tail));
+          if (isSse) {
+            const frame = emitSseEvent(tail);
+            if (repair) controller.enqueue(frame);
+          }
           else {
             try { observe(decoder.decode(tail)); } catch { parseError = true; }
           }
@@ -250,7 +256,7 @@ function acquire() {
 }
 
 export class CacheDiagnostics {
-  constructor(filePath, { sink, maxBytes = 8 * 1024 * 1024, onStop, maxQueuedBytes = 256 * 1024, writer = appendFile } = {}) {
+  constructor(filePath, { sink, repairMalformedSse = false, maxBytes = 8 * 1024 * 1024, onStop, maxQueuedBytes = 256 * 1024, writer = appendFile } = {}) {
     this.previous = new Map();
     this.onStop = onStop;
     this.stopped = false;
@@ -263,7 +269,8 @@ export class CacheDiagnostics {
     this.bytes = 0;
     this.sink = sink;
     this.filePath = filePath;
-    if (!sink) {
+    this.repairMalformedSse = repairMalformedSse;
+    if (!sink && filePath !== undefined && filePath !== null) {
       if (!path.isAbsolute(filePath)) throw new Error('Cache diagnostic path must be absolute');
       mkdirSync(path.dirname(filePath), { recursive: true });
       try { this.bytes = statSync(filePath).size; } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -278,10 +285,12 @@ export class CacheDiagnostics {
     try { this.onStop?.(reason); } catch {}
   }
 
+  get observing() { return !this.stopped && Boolean(this.filePath || this.sink); }
+
   flush() { return this.pending; }
 
   emit(record) {
-    if (this.closed || this.stopped) return;
+    if (this.closed || this.stopped || (!this.filePath && !this.sink)) return;
     try {
       const line = JSON.stringify({ time: new Date().toISOString(), ...record }) + '\n';
       const bytes = Buffer.byteLength(line);
@@ -319,6 +328,7 @@ export class CacheDiagnostics {
   }
 
   request(session, body, url, purpose = null) {
+    if (!this.observing) return { stream: body.stream === true };
     const messages = body.messages.map(digest);
     const { messages: ignored, ...config } = body;
     const configDigest = digest(config);

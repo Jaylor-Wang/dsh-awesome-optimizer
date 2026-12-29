@@ -1,6 +1,6 @@
 {
 	"name": "dsh-awesome-optimizer",
-	"version": "5.2.0",
+	"version": "5.3.0",
 	"description": "Runtime guards, prompt customization, read and edit assistance, convergence guidance and cache telemetry for DeepSeek Harness without custom tools.",
 	"type": "module",
 	"main": "src/index.js",
@@ -48,6 +48,7 @@
 		"scripts/setup-local.mjs",
 		"scripts/typecheck.mjs",
 		"scripts/benchmark-outline.mjs",
+		"scripts/benchmark-tasks.mjs",
 		"test",
 		"tsconfig.json",
 		"README.md",
@@ -55,6 +56,7 @@
 		"cache-diagnostics.md",
 		"outline-benchmark.md",
 		"outline-benchmark.windows.json",
+		"task-benchmark.md",
 		"LICENSE"
 	],
 	"dsh": {
@@ -70,7 +72,8 @@
 		"setup:local": "node scripts/setup-local.mjs",
 		"test": "node --test --test-concurrency=1 --test-timeout=10000 test/*.test.js",
 		"typecheck": "node scripts/typecheck.mjs",
-		"benchmark:outline": "node scripts/benchmark-outline.mjs"
+		"benchmark:outline": "node scripts/benchmark-outline.mjs",
+		"benchmark:tasks": "node scripts/benchmark-tasks.mjs"
 	},
 	"author": "Jaylor-Wang",
 	"license": "MIT",

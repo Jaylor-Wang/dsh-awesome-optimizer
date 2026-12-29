@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { attachPolicies, service } from './policy-hooks.js';
+import { classifyToolBehavior } from './tool-behavior.js';
 
 export const POLICY_SOURCE = 'optimizer-runtime-policy';
 
@@ -235,7 +236,6 @@ function analyzeShellCommand(cmd) {
   };
 }
 
-const MUTATING_OP_CLASSES = new Set(['write', 'edit', 'shell']);
 
 /**
  * Core runtime policy manager managing state, fingerprinting, and pre-dispatch guards.
@@ -417,7 +417,8 @@ export class RuntimePolicyManager {
       state.invocationFailures.delete(key);
       state.blockedInvocationKeys.delete(key);
       // A succeeding state-mutating action may resolve prior failures; read-only calls do not reset alternating loops.
-      if (MUTATING_OP_CLASSES.has(opClass)) {
+      const behavior = classifyToolBehavior(name, exec.arguments);
+      if (behavior.kind === 'mutation' || (opClass === 'shell' && behavior.kind === 'unknown')) {
         state.invocationFailures.clear();
         state.blockedInvocationKeys.clear();
       }
