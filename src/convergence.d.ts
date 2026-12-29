@@ -1,8 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type z from '@deepseek-ai/schemastery';
+import type {} from '@deepseek-ai/dsh-llm/types';
 
 export type ConvergenceMode = 'adaptive' | 'periodic';
 export type ConvergenceSignal = 'serial-exploration' | 'long-tail-stall' | 'periodic';
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    'optimizer-convergence': { kind: 'optimizer-convergence'; form: 'notice'; summary: string; signal?: ConvergenceSignal };
+  }
+}
 
 export interface ConvergenceOptions {
   enabled?: boolean;

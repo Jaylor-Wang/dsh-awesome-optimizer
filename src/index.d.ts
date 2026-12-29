@@ -4,7 +4,7 @@ import type { RuntimePolicyOptions } from './runtime-policy.d.ts';
 import type { FileMutationPolicyOptions } from './file-mutation-policy.d.ts';
 import type { EditRecoveryOptions } from './edit-recovery.d.ts';
 import type { ReadGuardOptions } from './read-guard.d.ts';
-import type { ConvergenceOptions, ConvergenceSignal } from './convergence.d.ts';
+import type { ConvergenceOptions } from './convergence.d.ts';
 import type { CustomPromptOptions } from './custom-prompt.d.ts';
 import type { TelemetryOptions } from './telemetry.d.ts';
 
@@ -19,12 +19,6 @@ export interface AgentOptimizerConfig {
   convergence?: ConvergenceOptions;
   customPrompt?: CustomPromptOptions;
   telemetry?: TelemetryOptions;
-}
-
-declare module '@deepseek-ai/dsh-llm' {
-  interface MessageSourceMap {
-    'optimizer-convergence': { kind: 'optimizer-convergence'; form: 'notice'; summary: string; signal?: ConvergenceSignal };
-  }
 }
 
 export declare const name: string;

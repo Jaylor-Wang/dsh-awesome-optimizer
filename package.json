@@ -1,6 +1,6 @@
 {
 	"name": "dsh-awesome-optimizer",
-	"version": "5.1.0",
+	"version": "5.2.0",
 	"description": "Runtime guards, prompt customization, read and edit assistance, convergence guidance and cache telemetry for DeepSeek Harness without custom tools.",
 	"type": "module",
 	"main": "src/index.js",
@@ -63,7 +63,8 @@
 		}
 	},
 	"engines": {
-		"node": ">=22.0.0"
+		"node": ">=22.0.0",
+		"dsh": ">=0.4.0-rc.1 <0.5.0-0"
 	},
 	"scripts": {
 		"setup:local": "node scripts/setup-local.mjs",
@@ -93,19 +94,24 @@
 		"cache-diagnostics"
 	],
 	"peerDependencies": {
-		"@deepseek-ai/cordis": "^4.2.0",
-		"@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
+		"@deepseek-ai/cordis": "^4.3.0",
+		"@deepseek-ai/dsh-llm": ">=0.4.0-rc.1 <0.5.0-0",
 		"@deepseek-ai/schemastery": "^3.20.0"
 	},
 	"devDependencies": {
-		"@deepseek-ai/dsh-agent": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-agent-loop": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-session-projection": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
-		"@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+		"@deepseek-ai/cordis": "4.3.0",
+		"@deepseek-ai/dsh-agent": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-agent-loop": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-fs-local": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-llm": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-session-data-persisted": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-session-projection": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-session-store": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-system-prompt": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-tool-fs": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-tool-registry-native": "0.4.0-rc.1",
+		"@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+		"@deepseek-ai/schemastery": "3.21.0",
 		"typescript": "^5.9.3"
 	}
 }

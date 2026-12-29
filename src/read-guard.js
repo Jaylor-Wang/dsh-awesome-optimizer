@@ -231,6 +231,10 @@ export function applyReadGuard(ctx, rawConfig = {}) {
     if (!disposed && session && !disposedSessions.has(session) && event?.type === 'turn/start') {
       statsBySession.set(session, emptyStats());
     }
+    if (event?.type === 'workspace-root/change' && clearCaches(session)) {
+      const stats = statsFor(session);
+      if (stats) stats.outlineCacheInvalidations++;
+    }
   });
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
@@ -279,7 +283,8 @@ export function applyReadGuard(ctx, rawConfig = {}) {
     // 2. Blind-read tail outline injection (only when caller omitted both offset & limit and hit truncation)
     const args = exec.arguments ?? {};
     const isBlindRead = args.offset === undefined && args.limit === undefined && typeof args.file_path === 'string' && args.file_path.trim().length > 0;
-    if (config.injectTailOutline && isBlindRead && supportsCodeOutline(args.file_path)) {
+    // The local fs service does not represent an explicitly selected execution host.
+    if (exec.host === undefined && config.injectTailOutline && isBlindRead && supportsCodeOutline(args.file_path)) {
       const firstTextIdx = updatedBlocks.findIndex(b => b.type === 'text' && typeof b.text === 'string');
       if (firstTextIdx !== -1) {
         const { prefix, body, suffix } = splitEnvelope(updatedBlocks[firstTextIdx].text);

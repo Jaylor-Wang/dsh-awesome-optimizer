@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { applyCustomPrompt } from '../src/custom-prompt.js';
 
-test('customPrompt gives every injected prompt section a finite serializable order', () => {
+test('customPrompt registers finite section orders and only wraps assembly for replace-all', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-custom-section-order-test-'));
   const globalFile = path.join(tempDir, 'SYSTEM.md');
   const missingGlobalFile = path.join(tempDir, 'missing-SYSTEM.md');
@@ -14,8 +14,8 @@ test('customPrompt gives every injected prompt section a finite serializable ord
   const configurations = [
     { placement: 'replace-all', globalFile, hasCustomPrompt: true },
     { placement: 'suffix', globalFile, hasCustomPrompt: true },
-    { placement: 'suffix', globalFile, sectionOrder: Infinity, registered: true, hasCustomPrompt: true },
-    { placement: 'suffix', globalFile: missingGlobalFile, hasCustomPrompt: false }
+    { placement: 'suffix', globalFile, sectionOrder: Infinity, hasCustomPrompt: true },
+    { placement: 'suffix', globalFile: missingGlobalFile, mergeStrategy: 'global-only', hasCustomPrompt: false }
   ];
 
   try {
@@ -27,24 +27,28 @@ test('customPrompt gives every injected prompt section a finite serializable ord
           if (event === 'system-prompt/assemble') assemble = handler;
         },
         get() { return null; },
-        ...(options.registered
-          ? { systemPrompt: { section: definition => registeredSections.push(definition) } }
-          : {})
+        systemPrompt: { section: definition => registeredSections.push(definition) }
       };
       const manager = applyCustomPrompt(ctx, {
         enabled: true,
+        injectEnvironmentFacts: true,
         hotReload: false,
         sectionOrder: 500,
         ...options
       });
 
       try {
+        const context = { workspaceRoot: tempDir };
         const sections = registeredSections.map(section => ({
           name: section.name,
           order: section.order,
-          text: section.text({})
+          text: section.text(context)
         }));
-        const result = assemble({ sections }, {});
+        const input = { sections };
+        assert.equal(Boolean(assemble), options.placement === 'replace-all');
+        const contexts = [{ name: 'downstream-context', text: 'Downstream state' }];
+        const result = assemble ? await assemble(input, context, async () => ({ ...input, contexts })) : input;
+        if (assemble) assert.equal(result.contexts, contexts);
         const persistedSections = JSON.parse(JSON.stringify(result.sections));
         assert.ok(persistedSections.every(section => Number.isFinite(section.order)));
 

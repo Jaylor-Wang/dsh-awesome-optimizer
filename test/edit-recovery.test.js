@@ -176,6 +176,9 @@ test('editRecovery never leaks file content on permission, sandbox, ENOENT, or r
   assert.equal(isEditMatchFailure('ENOENT: no such file or directory'), false);
   assert.equal(isEditMatchFailure('[runtime-policy] Execution blocked: NO_PROGRESS', 'NO_PROGRESS'), false);
   assert.equal(isEditMatchFailure('old_string not found in file'), true);
+  assert.equal(isEditMatchFailure('cannot edit "file.ts": not found', 'FS_NOT_FOUND'), false);
+  assert.equal(isEditMatchFailure('Matching content has drifted', 'FS_EDIT_NOT_FOUND'), true);
+  assert.equal(isEditMatchFailure('Matching content is not unique', 'FS_AMBIGUOUS_EDIT'), true);
 
   const host = await createTestRuntime({
     editHandler() {
@@ -348,7 +351,8 @@ test('editRecovery preflights size via stat before reading, supports bounded rea
     );
     assert.equal(requestedCap, 4096);
     assert.equal(bytesDecision?.kind, 'block');
-    assert.match(bytesDecision.feedback[0].text, /2 \| const beta = 2;/);
+    assert.equal(bytesDecision.feedback[0].text, 'old_string not found');
+    assert.match(bytesDecision.feedback[1].text, /2 \| const beta = 2;/);
 
     // 3. Throwing ctx.get('fs') must never fall back to local disk
     const hooksThrow = new Map();

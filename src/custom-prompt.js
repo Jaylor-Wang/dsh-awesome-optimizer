@@ -15,14 +15,14 @@ export const CustomPromptConfig = z.object({
   enabled: z.boolean().default(true),
   globalFile: z.string().default('~/.dsh/SYSTEM.md'),
   workspaceFile: z.string().default('.dsh/SYSTEM.md'),
-  placement: z.union(['replace-all', 'suffix']).default('replace-all'),
+  placement: z.union(['replace-all', 'suffix']).default('suffix'),
   sectionOrder: z.number().default(DEFAULT_SECTION_ORDER),
   sectionName: z.string().default(SECTION_NAME),
   mergeStrategy: z.union(['concat', 'workspace-override', 'global-only', 'workspace-only']).default('concat'),
   hotReload: z.boolean().default(true),
   maxWatchedWorkspaces: z.number().step(1).min(1).max(256).default(32),
   interpolate: z.boolean().default(false),
-  injectEnvironmentFacts: z.boolean().default(true),
+  injectEnvironmentFacts: z.boolean().default(false),
   includeCliFacts: z.boolean().default(true),
   extraEnvironmentFacts: z.array(z.string()).default([])
 });
@@ -90,7 +90,11 @@ export function formatEnvironmentFacts(processRef = process, pythonDetector = de
  */
 export function resolveDshHome(env = process.env) {
   const configured = env?.DSH_HOME;
-  if (typeof configured === 'string' && configured.length > 0) return configured;
+  if (typeof configured === 'string' && configured.trim()) {
+    if (configured === '~') return os.homedir();
+    if (/^~[\\/]/.test(configured)) return path.resolve(os.homedir(), configured.slice(2));
+    return path.resolve(configured);
+  }
   return path.join(os.homedir(), '.dsh');
 }
 
@@ -140,19 +144,19 @@ export function resolveWorkspacePath(workspaceRoot, relativeOrPath = '.dsh/SYSTE
  * Extract active workspace root from context.
  */
 export function resolveWorkspaceRoot(ctx, context) {
-  if (context?.workspaceRoot && typeof context.workspaceRoot === 'string') {
-    return context.workspaceRoot;
-  }
   const agent = context?.agent || (context?.scope?.session ? context.scope : null);
   const session = agent?.session || context?.session;
-  if (session) {
-    try {
-      const wdService = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : null;
-      const cwd = wdService?.get ? wdService.get(session) : null;
-      if (cwd) return cwd;
-    } catch (_err) {}
+  const explicit = context?.workspaceRoot;
+  try {
+    const wdService = session ? ctx.get?.('workingDirectory') : undefined;
+    // DSH 0.4's local directory still exists in a remote session. Never read
+    // prompts from that directory as if it were the active execution workspace.
+    if (wdService?.host?.(session)) return null;
+    const cwd = explicit ?? wdService?.get?.(session);
+    return typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : null;
+  } catch {
+    return null;
   }
-  return process.cwd();
 }
 
 function normalizeWatchKey(filePath) {
@@ -418,12 +422,11 @@ export class CustomPromptManager {
   }
 
   getEffectivePrompt(workspaceRoot) {
-    const globalText = this.getGlobalPrompt();
-    const wsText = this.getWorkspacePrompt(workspaceRoot);
     const strategy = this.config.mergeStrategy;
-
-    if (strategy === 'global-only') return globalText;
+    if (strategy === 'global-only') return this.getGlobalPrompt();
+    const wsText = this.getWorkspacePrompt(workspaceRoot);
     if (strategy === 'workspace-only') return wsText;
+    const globalText = this.getGlobalPrompt();
     if (strategy === 'workspace-override') {
       return wsText || globalText;
     }
@@ -474,95 +477,40 @@ export function applyCustomPrompt(ctx, rawConfig = {}) {
 
   const manager = new CustomPromptManager(config);
 
-  // For suffix placement, register the section directly with the systemPrompt service
-  if (config.placement === 'suffix' && ctx.systemPrompt?.section) {
+  ctx.systemPrompt.section({
+    name: config.sectionName,
+    order: sectionOrder,
+    text: context => manager.getEffectivePrompt(resolveWorkspaceRoot(ctx, context)),
+    replacement: 'The latest custom prompt replaces earlier custom prompt text.',
+    interpolate: config.interpolate
+  });
+  if (config.injectEnvironmentFacts && config.sectionName !== ENVIRONMENT_FACTS_SECTION) {
     ctx.systemPrompt.section({
-      name: config.sectionName,
-      order: sectionOrder,
-      text: (context) => {
-        const wsRoot = resolveWorkspaceRoot(ctx, context);
-        return manager.getEffectivePrompt(wsRoot);
-      },
-      replacement: 'The latest custom prompt replaces earlier custom prompt text.',
-      interpolate: config.interpolate
+      name: ENVIRONMENT_FACTS_SECTION,
+      order: sectionOrder + 1,
+      text: context => resolveWorkspaceRoot(ctx, context) ? formatEnvironmentFacts(process, detectPythonEnv, {
+        includeCliFacts: config.includeCliFacts,
+        extraFacts: config.extraEnvironmentFacts
+      }) : '',
+      interpolate: false
     });
   }
 
-  // Hook into the waterfall for both supported placement modes.
-  ctx.on('system-prompt/assemble', (assembly, context) => {
-    if (!Array.isArray(assembly?.sections)) return assembly;
-    const wsRoot = resolveWorkspaceRoot(ctx, context);
-    const customText = manager.getEffectivePrompt(wsRoot);
-    const buildEnvFacts = () => ({
-      name: ENVIRONMENT_FACTS_SECTION,
-      order: sectionOrder + 1,
-      text: formatEnvironmentFacts(process, detectPythonEnv, {
-        includeCliFacts: config.includeCliFacts,
-        extraFacts: config.extraEnvironmentFacts
-      }),
-      interpolate: false
+  if (config.placement === 'replace-all') {
+    // Compose with the host's waterfall, not its untransformed input. Omitted
+    // sections are not admitted for new sessions; DSH retains committed history.
+    ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const assembly = await next();
+      if (!assembly.sections.some(section => section.name === config.sectionName && section.text.trim())) {
+        return assembly;
+      }
+      return {
+        ...assembly,
+        sections: assembly.sections.filter(section =>
+          section.name === config.sectionName || section.name.startsWith('optimizer:'))
+      };
     });
-
-    if (!customText) {
-      const sections = [...assembly.sections, {
-        name: config.sectionName,
-        order: sectionOrder,
-        text: '',
-        interpolate: config.interpolate
-      }];
-      // Never strip official sections without a custom SYSTEM.md, but still honor injectEnvironmentFacts.
-      if (!config.injectEnvironmentFacts || sections.some(s => s.name === ENVIRONMENT_FACTS_SECTION)) {
-        return { ...assembly, sections };
-      }
-      return {
-        ...assembly,
-        sections: [...sections, buildEnvFacts()]
-      };
-    }
-
-    if (config.placement === 'replace-all') {
-      // Retain optimizer's own sections (e.g. convergence guidance) while stripping all other sections
-      const optimizerSections = assembly.sections.filter(
-        s => typeof s.name === 'string' && s.name.startsWith('optimizer:') && s.name !== config.sectionName && s.name !== ENVIRONMENT_FACTS_SECTION
-      );
-      const sections = [
-        {
-          name: config.sectionName,
-          order: sectionOrder,
-          text: customText,
-          interpolate: config.interpolate
-        }
-      ];
-      if (config.injectEnvironmentFacts) {
-        sections.push(buildEnvFacts());
-      }
-      sections.push(...optimizerSections);
-      return {
-        ...assembly,
-        sections
-      };
-    }
-
-    // For suffix: if ctx.systemPrompt.section was not available, ensure it gets injected
-    const sections = [...assembly.sections];
-    if (!ctx.systemPrompt?.section) {
-      const existingIdx = sections.findIndex(s => s.name === config.sectionName);
-      if (existingIdx >= 0) {
-        sections[existingIdx] = { ...sections[existingIdx], text: customText };
-      } else {
-        sections.push({
-          name: config.sectionName,
-          order: sectionOrder,
-          text: customText,
-          interpolate: config.interpolate
-        });
-      }
-    }
-    if (config.injectEnvironmentFacts && !sections.some(s => s.name === ENVIRONMENT_FACTS_SECTION)) {
-      sections.push(buildEnvFacts());
-    }
-    return { ...assembly, sections };
-  });
+  }
 
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {

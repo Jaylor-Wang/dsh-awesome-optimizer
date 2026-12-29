@@ -44,11 +44,13 @@ const packagesToLink = [
   '@deepseek-ai/schemastery',
   '@deepseek-ai/dsh-agent',
   '@deepseek-ai/dsh-agent-loop',
+  '@deepseek-ai/dsh-fs-local',
   '@deepseek-ai/dsh-llm',
   '@deepseek-ai/dsh-session-data-persisted',
   '@deepseek-ai/dsh-session-projection',
   '@deepseek-ai/dsh-session-store',
   '@deepseek-ai/dsh-system-prompt',
+  '@deepseek-ai/dsh-tool-fs',
   '@deepseek-ai/dsh-tools',
   '@deepseek-ai/dsh-tool-registry-native'
 ];

@@ -10,6 +10,8 @@ import SessionStore from '@deepseek-ai/dsh-session-store';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import ToolsService from '@deepseek-ai/dsh-tools';
 import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local';
+import * as nativeFsTools from '@deepseek-ai/dsh-tool-fs';
 import { normalizePath } from '../../src/runtime-policy.js';
 import optimizer from '../../src/index.js';
 
@@ -94,6 +96,8 @@ export async function createTestRuntime({
   grepHandler,
   configureTools,
   workingDirectory,
+  executionHost,
+  nativeFsConfig,
   agentOptions
 } = {}) {
   const ctx = new Context();
@@ -155,12 +159,18 @@ export async function createTestRuntime({
         return undefined;
       }
     };
-    ctx.provide('fs', fsFixture);
-    if (workingDirectory) {
+    if (nativeFsConfig) await mount(LocalFileSystem, { cwd: workingDirectory });
+    else ctx.provide('fs', fsFixture);
+    if (workingDirectory || executionHost) {
       ctx.provide('workingDirectory', {
         get(_session) {
           return workingDirectory;
-        }
+        },
+        async ensure(_agent, signal) {
+          signal?.throwIfAborted();
+          return workingDirectory;
+        },
+        host: () => executionHost
       });
     }
 
@@ -169,7 +179,9 @@ export async function createTestRuntime({
 
     ctx.llm.registerAdapter(['offline'], new ScriptedAdapter(owner, script));
 
-    ctx.tools.register({
+    if (nativeFsConfig) await mount(nativeFsTools, { readImage: false, ...nativeFsConfig });
+
+    if (!nativeFsConfig) ctx.tools.register({
       name: 'read',
       description: 'Read a UTF-8 text file.',
       parameters: {
@@ -197,7 +209,7 @@ export async function createTestRuntime({
       }
     });
 
-    ctx.tools.register({
+    if (!nativeFsConfig) ctx.tools.register({
       name: 'write',
       description: 'Write a UTF-8 text file.',
       parameters: {
@@ -219,7 +231,7 @@ export async function createTestRuntime({
       }
     });
 
-    ctx.tools.register({
+    if (!nativeFsConfig) ctx.tools.register({
       name: 'edit',
       description: 'Edit an existing UTF-8 text file.',
       parameters: {
@@ -242,7 +254,6 @@ export async function createTestRuntime({
         return `Edited ${args.file_path}`;
       }
     });
-
     ctx.tools.register({
       name: 'bash',
       description: 'Execute a bash command.',

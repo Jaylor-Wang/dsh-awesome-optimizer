@@ -26,12 +26,14 @@ const SKIP_ERROR_CODES = new Set([
 
 const DENIAL_OR_MISSING_RE = /(?:\[runtime-policy\]|NO_PROGRESS|ENOENT|EACCES|EPERM|EISDIR|no such file|does not exist on disk|permission denied|sandbox|approval|requires approval|aborted|cancelled|canceled|blocked by)/i;
 const MATCH_FAILURE_RE = /(?:old_string|not found|no match|did not match|does not match|couldn't find|could not find|unable to find|not present|multiple|appears \d+ times|found \d+ match|unique|replace_all|ambiguous|mismatch)/i;
+const NATIVE_MATCH_CODES = new Set(['FS_EDIT_NOT_FOUND', 'FS_AMBIGUOUS_EDIT']);
 
 /**
  * Determine whether an edit error represents a content-matching/uniqueness failure
  * (and NOT a sandbox, permission, missing-file, or policy denial).
  */
 export function isEditMatchFailure(errorMessage, errorCode) {
+  if (typeof errorCode === 'string' && errorCode.startsWith('FS_')) return NATIVE_MATCH_CODES.has(errorCode);
   if (errorCode && SKIP_ERROR_CODES.has(errorCode)) return false;
   if (typeof errorMessage !== 'string' || !errorMessage.trim()) return false;
   if (DENIAL_OR_MISSING_RE.test(errorMessage)) return false;
@@ -508,7 +510,7 @@ export function applyEditRecovery(ctx, rawConfig = {}) {
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next();
-    if (exec?.name !== 'edit' || !result?.isError || exec.signal?.aborted) {
+    if (exec?.name !== 'edit' || exec.host !== undefined || exec.parent !== undefined || !result?.isError || exec.signal?.aborted) {
       return decision;
     }
 
@@ -559,11 +561,12 @@ export function applyEditRecovery(ctx, rawConfig = {}) {
     if (!hint) return decision;
 
     if (stats) stats.hintsAttached++;
-    const enriched = baseMessage ? `${baseMessage}\n\n${hint}` : hint;
+    const feedback = (decision?.kind === 'block' ? decision.feedback : result.content) ?? [];
+    const info = (decision?.kind === 'block' ? decision.info : undefined) ?? result.error?.info;
     return {
       kind: 'block',
-      feedback: [{ type: 'text', text: enriched }],
-      ...(result.error?.info ? { info: result.error.info } : {})
+      feedback: [...(feedback.length ? feedback : [{ type: 'text', text: baseMessage }]), { type: 'text', text: hint }],
+      ...(info ? { info } : {})
     };
   });
 

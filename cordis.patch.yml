@@ -37,9 +37,8 @@
           globalFile: "~/.dsh/SYSTEM.md"
           workspaceFile: ".dsh/SYSTEM.md"
           # Placement modes:
-          # - "replace-all": Strip ALL verbose official sections and use ONLY the refined SYSTEM.md
-          # - "suffix": Append to end of official system prompt (Order 10300)
-          placement: "replace-all"
+          # Preserve host and preset instructions; opt into legacy replace-all explicitly.
+          placement: "suffix"
           mergeStrategy: "concat"
           hotReload: true
         telemetry:

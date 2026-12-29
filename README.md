@@ -27,7 +27,7 @@ The corresponding root exports, types and services are gone. Telemetry summaries
 
 ## Installation and configuration
 
-Requires Node.js ≥22. The full plugin uses the host's compatible Cordis, Schemastery and `@deepseek-ai/dsh-llm` (`>=0.3.0-rc.1 <0.4.0-0`). `@deepseek-ai/dsh-tools` is a development dependency for official-loop integration tests only, not a runtime peer.
+This source targets DSH 0.4 (`>=0.4.0-rc.1 <0.5.0-0`, declared in `engines.dsh`) and Node.js ≥22. It shares Cordis, Schemastery and `@deepseek-ai/dsh-llm` with the host. The official agent loop and file tools used in tests are development dependencies, not runtime peers.
 
 Install the published bundle:
 
@@ -35,7 +35,9 @@ Install the published bundle:
 dsh plugin --profile web add dsh-awesome-optimizer
 ```
 
-The bundle inserts `agent-optimizer` via [cordis.patch.yml](cordis.patch.yml). This example overrides the profile row; preserve any existing options you need when replacing the whole config. Choose `suffix` to append custom text without dropping host instructions:
+To test this checkout before publishing, run `npm run setup:local`, then `dsh plugin --profile web add .` from the checkout. The bundle inserts `agent-optimizer` via [cordis.patch.yml](cordis.patch.yml). A `node_modules` link alone does not enable it. If DSH reports `patch: entry "agent-optimizer" not found`, verify that `dsh --profile web --dump-config` shows exactly one optimizer row and that `dsh-awesome-optimizer` is in the profile manifest's `dsh.profile.bundles`. Restart the existing DSH host and test in a new session after changing its profile.
+
+This example overrides the bundle row in the profile; keep any unrelated options when editing it:
 
 ```yaml
 - id: agent-optimizer
@@ -68,10 +70,10 @@ The standalone entry does not import convergence, the LLM runtime or a tool pipe
 
 ## Features and entry points
 
-- **Prompts `/custom-prompt`**: combines global `~/.dsh/SYSTEM.md` and workspace `.dsh/SYSTEM.md`, supports `concat`, `workspace-override`, `global-only`, `workspace-only` and watches for file changes. The default `replace-all` replaces non-optimizer sections when custom text exists. Use `suffix` to retain official and third-party instructions. Enable workspace prompts only in trusted workspaces.
+- **Prompts `/custom-prompt`**: appends global `$DSH_HOME/SYSTEM.md` (normally `~/.dsh/SYSTEM.md`) and the active local workspace's `.dsh/SYSTEM.md` by default. Supports `concat`, `workspace-override`, `global-only`, `workspace-only` and hot reload. Remote sessions do not read the local checkout's prompt. `injectEnvironmentFacts` is opt-in. Use `replace-all` explicitly to filter non-optimizer sections from new assemblies; it does not clear system text already committed to a session. Only enable workspace prompts for trusted repositories.
 - **Policies `/policy`, `/mutation-policy`**: the bundle shares one set of event listeners and runs runtime checks before write checks. Both policies independently support `off`, `observe` and `enforce`. Runtime enforcement defaults to a no-progress threshold of two failures, a 4096-byte command limit and a 512-byte inline script limit. It also guards against chained publishing and Playwright file URLs. Set `disallowChainedHeavyCommands: true` to restrict test and build chains. File mutation defaults to observation; enforcement blocks large full writes to existing files when editing is available (8192-byte threshold). These are not a substitute for host permissions.
 - **Reading `/read-guard`**: trims long lines and provides outlines for the unread tail of supported files. Host filesystem preflight checks access and size (512 KiB by default). `astOutline: auto` uses lexical analysis for ordinary files and feeds authorized snapshots to ast-grep over stdin when needed. `off` and `always` are available. Defaults: 750 ms timeout, 256 KiB output limit, lexical fallback on failure. The outline cache isolates sessions, backends, file identities, languages and versions. Defaults: 32 entries and 256 KiB. Writes, edits, patches and shell execution invalidate it. `outlineCacheHitRate` is separate from provider prompt caching.
-- **Editing `/edit-recovery`**: adds nearby numbered context or ambiguity hints to failed native `edit` matches, without changing files automatically.
+- **Editing `/edit-recovery`**: adds nearby numbered context or ambiguity hints to failed native `edit` matches, without changing files automatically. Remote tool calls never trigger local tail reads, edit-recovery reads or file-mutation checks; native tools still apply their own host policy.
 - **Convergence `/convergence`**: native-tool guidance only, no admission changes. The default `adaptive` mode notices four consecutive single-tool reads or a stall (step 12 onward, six steps without progress). Default cooldown: six steps, at most four notices per turn. `periodic` is also available. Set `injectGuidance: false` to omit static guidance but keep reminders.
 - **Telemetry `/telemetry`**: tracks requests, TTFT, tool batches, token use and cache reporting coverage. `prefixStats` separates main and auxiliary requests by DSH purpose; `prefixChanges` counts main changes only. `cacheReadGaps` distinguishes missing usage from missing valid cache counters; neither means zero hits. `getSummary(session, turn)` reads the latest tracked turn without changing it. `compareTurnSummaries` compares two results. Statistics for absent optional services are `null`.
 

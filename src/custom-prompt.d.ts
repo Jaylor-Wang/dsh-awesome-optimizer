@@ -15,6 +15,7 @@ export interface CustomPromptOptions {
   enabled?: boolean;
   globalFile?: string;
   workspaceFile?: string;
+  /** Defaults to suffix, preserving host and preset prompt sections. */
   placement?: PlacementMode;
   sectionOrder?: number;
   sectionName?: string;
@@ -23,6 +24,7 @@ export interface CustomPromptOptions {
   /** Maximum workspace prompt directories cached and watched simultaneously. Default: 32. */
   maxWatchedWorkspaces?: number;
   interpolate?: boolean;
+  /** Opt into host-specific facts for local workspaces. Default: false. */
   injectEnvironmentFacts?: boolean;
   includeCliFacts?: boolean;
   extraEnvironmentFacts?: string[];
@@ -46,7 +48,7 @@ export declare function formatEnvironmentFacts(
 export declare function resolveDshHome(env?: NodeJS.ProcessEnv): string;
 export declare function resolveGlobalPath(filePath?: string, env?: NodeJS.ProcessEnv): string;
 export declare function resolveWorkspacePath(workspaceRoot?: string | null, relativeOrPath?: string): string | null;
-export declare function resolveWorkspaceRoot(ctx: Context, context?: any): string;
+export declare function resolveWorkspaceRoot(ctx: Context, context?: any): string | null;
 
 export declare class CustomPromptManager {
   readonly config: CustomPromptOptions;

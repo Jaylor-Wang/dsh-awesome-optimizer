@@ -11,7 +11,7 @@ import {
   resetPythonCacheForTesting,
   formatEnvironmentFacts
 } from '../src/index.js';
-import { resolveGlobalPath } from '../src/custom-prompt.js';
+import { resolveDshHome, resolveGlobalPath } from '../src/custom-prompt.js';
 
 function extractPromptText(request) {
   if (!request) return '';
@@ -21,6 +21,13 @@ function extractPromptText(request) {
     .map(b => b.text)
     .join('\n');
 }
+
+test('customPrompt resolves DSH_HOME like the host for blank, home-relative and relative paths', () => {
+  assert.equal(resolveDshHome({ DSH_HOME: '   ' }), path.join(os.homedir(), '.dsh'));
+  assert.equal(resolveDshHome({ DSH_HOME: '~' }), os.homedir());
+  assert.equal(resolveDshHome({ DSH_HOME: '~/.custom-dsh' }), path.join(os.homedir(), '.custom-dsh'));
+  assert.equal(resolveGlobalPath(undefined, { DSH_HOME: './custom-dsh' }), path.resolve('custom-dsh', 'SYSTEM.md'));
+});
 
 test('customPrompt loads global and workspace SYSTEM.md and injects into system prompt', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-custom-prompt-test-'));
@@ -44,7 +51,6 @@ test('customPrompt loads global and workspace SYSTEM.md and injects into system 
         enabled: true,
         globalFile,
         workspaceFile: '.dsh/SYSTEM.md',
-        placement: 'suffix',
         mergeStrategy: 'concat',
         hotReload: false
       }
@@ -69,10 +75,31 @@ test('customPrompt loads global and workspace SYSTEM.md and injects into system 
     assert.match(systemPromptText, /Always follow clean code/);
     assert.match(systemPromptText, /Repository Instructions/);
     assert.match(systemPromptText, /Strictly use ESM format/);
+    assert.doesNotMatch(systemPromptText, /Host Environment & Tooling Facts/);
   } finally {
     await host.dispose();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('customPrompt keeps global rules but does not read the local checkout for a remote session', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-prompt-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const globalFile = path.join(root, 'global.md');
+  fs.writeFileSync(globalFile, 'GLOBAL_REMOTE_RULE');
+  fs.writeFileSync(path.join(root, 'SYSTEM.md'), 'LOCAL_CHECKOUT_RULE');
+  const host = await createTestRuntime({
+    workingDirectory: root,
+    executionHost: { id: 'remote-test', cwd: '/remote/project' },
+    optimizerConfig: { customPrompt: { globalFile, injectEnvironmentFacts: true, hotReload: false } }
+  });
+  try {
+    await host.run();
+    const prompt = extractPromptText(host.requests[0]);
+    assert.match(prompt, /GLOBAL_REMOTE_RULE/);
+    assert.doesNotMatch(prompt, /LOCAL_CHECKOUT_RULE|Host Environment & Tooling Facts/);
+    assert.equal(host.ctx.get('customPrompt').cachedWorkspace.size, 0);
+  } finally { await host.dispose(); }
 });
 
 test('customPrompt supports workspace-override merge strategy', async () => {
@@ -164,6 +191,7 @@ test('customPrompt injects host environment facts to eliminate exploratory probi
   fs.writeFileSync(globalFile, '# Refined Directives\nExecute cleanly.', 'utf8');
 
   const host = await createTestRuntime({
+    workingDirectory: tempDir,
     optimizerConfig: {
       customPrompt: {
         enabled: true,
@@ -234,11 +262,13 @@ test('customPrompt replace-all strips all non-optimizer sections and honors incl
   fs.writeFileSync(globalFile, 'CUSTOM_CORE_PROMPT', 'utf8');
 
   const host = await createTestRuntime({
+    workingDirectory: tempDir,
     optimizerConfig: {
       customPrompt: {
         enabled: true,
         globalFile,
         placement: 'replace-all',
+        injectEnvironmentFacts: true,
         includeCliFacts: false,
         hotReload: false
       }

@@ -248,12 +248,11 @@ export class RuntimePolicyManager {
   }
 
   #resolveCwd(session, fallback = '') {
-    if (fallback) return fallback;
     try {
-      const cwd = this.workingDirectory?.get?.(session);
-      return typeof cwd === 'string' ? cwd : '';
+      const cwd = this.workingDirectory?.host?.(session)?.cwd ?? this.workingDirectory?.get?.(session);
+      return typeof cwd === 'string' ? cwd : fallback;
     } catch {
-      return '';
+      return fallback;
     }
   }
 

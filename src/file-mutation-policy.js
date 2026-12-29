@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
+import { getFsService } from './fs-preflight.js';
 import { normalizePath } from './runtime-policy.js';
 import { attachPolicies, service } from './policy-hooks.js';
 
@@ -19,7 +20,8 @@ export const FileMutationPolicyConfig = z.object({
  */
 export async function fileExists(filePath, cwd = '', fsService, signal) {
   if (!filePath || typeof filePath !== 'string') return false;
-  if (fsService && typeof fsService.resolve === 'function') {
+  if (fsService) {
+    if (typeof fsService.resolve !== 'function') return false;
     try {
       const target = await fsService.resolve(filePath, { cwd, signal });
       if (typeof fsService.stat === 'function') {
@@ -67,12 +69,11 @@ export class FileMutationPolicyManager {
   }
 
   #resolveCwd(session, fallback = '') {
-    if (fallback) return fallback;
     try {
       const cwd = this.workingDirectory?.get?.(session);
-      return typeof cwd === 'string' ? cwd : '';
+      return typeof cwd === 'string' ? cwd : fallback;
     } catch {
-      return '';
+      return fallback;
     }
   }
 
@@ -116,6 +117,7 @@ export class FileMutationPolicyManager {
     const state = this.stateFor(session);
     if (!state) return { allowed: true, reason: 'no-state' };
 
+    if (exec.host !== undefined) return { allowed: true, reason: 'remote-execution' };
     if (exec.parent !== undefined) {
       return { allowed: true, reason: 'nested-ptc-call' };
     }
@@ -193,7 +195,7 @@ export class FileMutationPolicyManager {
   }
 
   recordResult(session, exec, result) {
-    if (!session || !exec) return;
+    if (!session || !exec || exec.host !== undefined) return;
     const state = this.stateFor(session);
     if (!state) return;
 
@@ -254,7 +256,7 @@ export function applyFileMutationPolicy(ctx, rawConfig = {}) {
   const config = FileMutationPolicyConfig(rawConfig);
   if (config.mode === 'off') return null;
 
-  const manager = new FileMutationPolicyManager(config, service(ctx, 'fs'), service(ctx, 'workingDirectory'));
+  const manager = new FileMutationPolicyManager(config, getFsService(ctx), service(ctx, 'workingDirectory'));
   attachPolicies(ctx, null, manager);
   return manager;
 }

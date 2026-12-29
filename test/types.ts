@@ -1,5 +1,6 @@
 import type { Plugin } from '@deepseek-ai/cordis';
-import type { MessageSource } from '@deepseek-ai/dsh-llm';
+import type { MessageSource } from '@deepseek-ai/dsh-llm/types';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import optimizer, {
   type AgentOptimizerConfig,
   type TurnTelemetrySummary,
@@ -51,6 +52,7 @@ const convergenceNotice: MessageSource = {
   summary: 'Reassess remaining work.',
   signal: 'serial-exploration'
 };
+createUserMessage({ content: [{ type: 'text', text: 'Reassess.' }], source: convergenceNotice });
 
 const sampleDelta = compareTurnSummaries(
   { modelRequests: 4, toolCalls: 3, parallelismRatio: 1 } as Partial<TurnTelemetrySummary>,

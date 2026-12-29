@@ -2,6 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import { applyRuntimePolicy, RuntimePolicyConfig, RuntimePolicyManager, POLICY_SOURCE } from './runtime-policy.js';
 import { applyFileMutationPolicy, FileMutationPolicyConfig, FileMutationPolicyManager, MUTATION_SOURCE } from './file-mutation-policy.js';
 import { attachPolicies, service } from './policy-hooks.js';
+import { getFsService } from './fs-preflight.js';
 import { applyEditRecovery, EditRecoveryConfig, isEditMatchFailure, findBestEditMatch, buildEditFailureHint } from './edit-recovery.js';
 import { applyReadGuard, ReadGuardConfig, READ_GUARD_SOURCE, truncateLongLines } from './read-guard.js';
 import { extractCodeOutline, formatCodeOutline } from './code-outline.js';
@@ -35,7 +36,7 @@ export function apply(ctx, raw = {}) {
   const files = raw.fileMutationPolicy ?? raw.mutationPolicy ?? config.fileMutationPolicy;
   const wd = service(ctx, 'workingDirectory');
   const runtime = policy.mode === 'off' ? null : new RuntimePolicyManager(policy, wd);
-  const mutation = files.mode === 'off' ? null : new FileMutationPolicyManager(files, service(ctx, 'fs'), wd);
+  const mutation = files.mode === 'off' ? null : new FileMutationPolicyManager(files, getFsService(ctx), wd);
   attachPolicies(ctx, runtime, mutation);
   if (runtime) ctx.provide('runtimePolicy', runtime);
   if (mutation) ctx.provide('fileMutationPolicy', mutation);
